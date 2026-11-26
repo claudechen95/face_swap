@@ -1,7 +1,9 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { requireAdminAuth } from './_lib/adminAuth.js';
 import { resolveKind } from './_lib/identity.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
+import { SWAP_LIBRARY_BUCKET } from './_lib/constants.js';
 
 const FACE_MAX = resolveKind({ kind: 'face' })!.max;
 const TARGET_MAX = resolveKind({ kind: 'target' })!.max;
@@ -122,6 +124,7 @@ const PIPELINE_HTML = `<!doctype html>
 <body>
 <header>
   <h1>Pipeline</h1>
+  <nav style="display:flex;gap:12px;"><a href="/api/admin" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Leads</a><a href="/api/admin?page=library" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Library</a></nav>
   <select id="project"></select>
   <button id="newProjectBtn">+ New project</button>
   <button id="deleteProjectBtn" style="color:#f88;border-color:#633;">Delete project</button>
@@ -197,6 +200,98 @@ const PIPELINE_HTML = `<!doctype html>
 </body>
 </html>`;
 
+// Lets the admin pick which of the swap-library's photos leads actually see
+// in the upload flow (GET /api/library only returns is_visible rows) --
+// served from this same function under ?page=library to stay under
+// Vercel's function cap, same reasoning as the pipeline page above.
+// Toggling a photo posts to admin-action.ts's toggle-library-visibility action.
+async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) {
+  const { data: rows, error } = await supabase.from('library_photos').select('id, storage_path, is_visible').order('id', { ascending: true });
+  if (error) {
+    console.error('admin library_photos query failed', error);
+    return res.status(500).send('Could not load library photos');
+  }
+
+  const visibleCount = rows.filter((r) => r.is_visible).length;
+
+  const tiles = rows
+    .map((row) => {
+      const url = supabase.storage.from(SWAP_LIBRARY_BUCKET).getPublicUrl(row.storage_path).data.publicUrl;
+      return `<label class="tile${row.is_visible ? ' is-visible' : ''}" data-id="${row.id}">
+        <input type="checkbox" class="vis-toggle" data-id="${row.id}" ${row.is_visible ? 'checked' : ''}>
+        <img src="${escapeHtml(url)}" loading="lazy" alt="">
+        <span class="tile-state">${row.is_visible ? 'Visible' : 'Hidden'}</span>
+      </label>`;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Library photos — Better Hello Studio admin</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <style>
+      :root { --ink:#10162a; --paper:#f7f5ef; --blue:#315cff; --line:rgba(16,22,42,.15); }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--paper); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 40px 32px; }
+      h1 { font-size: 24px; letter-spacing: -.02em; margin: 0 0 4px; }
+      p.sub { color: #5a6173; margin: 0 0 20px; font-size: 14px; }
+      nav { margin-bottom: 20px; }
+      nav a { color: var(--blue); font-size: 13px; margin-right: 16px; text-decoration: none; }
+      nav a:hover { text-decoration: underline; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+      .tile { position: relative; display: block; cursor: pointer; border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(16,22,42,.08); }
+      .tile.is-visible { border-color: #2f8f5b; }
+      .tile img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; opacity: .55; }
+      .tile.is-visible img { opacity: 1; }
+      .tile input { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; z-index: 1; }
+      .tile-state { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 3px; background: rgba(16,22,42,.65); color: #fff; }
+      .tile.is-visible .tile-state { background: rgba(47,143,91,.85); }
+    </style>
+  </head>
+  <body>
+    <nav><a href="/api/admin">Leads</a><a href="/api/admin?page=pipeline">Pipeline</a><a href="/api/admin?page=library">Library</a></nav>
+    <h1>Library photos</h1>
+    <p class="sub"><span id="visibleCount">${visibleCount}</span> of ${rows.length} visible to leads. Check a photo to show it in the upload flow, uncheck to hide it.</p>
+    <div class="grid">${tiles}</div>
+    <script>
+      const visibleCountEl = document.getElementById('visibleCount');
+      let visibleCount = ${visibleCount};
+      document.querySelectorAll('.vis-toggle').forEach((input) => {
+        input.addEventListener('change', async () => {
+          const tile = input.closest('.tile');
+          const visible = input.checked;
+          input.disabled = true;
+          try {
+            const res = await fetch('/api/admin-action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'toggle-library-visibility', id: input.dataset.id, visible }),
+            });
+            if (!res.ok) throw new Error('toggle failed');
+            tile.classList.toggle('is-visible', visible);
+            tile.querySelector('.tile-state').textContent = visible ? 'Visible' : 'Hidden';
+            visibleCount += visible ? 1 : -1;
+            visibleCountEl.textContent = visibleCount;
+          } catch (err) {
+            input.checked = !visible;
+            alert('Could not update this photo. Please try again.');
+          }
+          input.disabled = false;
+        });
+      });
+    </script>
+  </body>
+</html>`;
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  return res.status(200).send(html);
+}
+
 module.exports = async function handler(req: VercelRequest, res: VercelResponse) {
   if (!requireAdminAuth(req, res)) return;
 
@@ -208,6 +303,10 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
 
   const supabase = getSupabaseClient(res);
   if (!supabase) return;
+
+  if (req.query.page === 'library') {
+    return handleLibraryPage(res, supabase);
+  }
 
   const { data: submissions, error: submissionsError } = await supabase
     .from('submissions')
@@ -425,6 +524,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
     </style>
   </head>
   <body>
+    <nav style="margin-bottom:20px;"><a href="/api/admin" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Leads</a><a href="/api/admin?page=pipeline" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Pipeline</a><a href="/api/admin?page=library" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Library</a></nav>
     <h1>Leads</h1>
     <p class="sub">${totalCount} total — ${profiles.length} signed-in account${profiles.length === 1 ? '' : 's'}, ${submissions.length} legacy link${submissions.length === 1 ? '' : 's'}.</p>
     ${

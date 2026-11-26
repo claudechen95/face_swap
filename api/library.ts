@@ -11,6 +11,7 @@ async function handleList(req: VercelRequest, res: VercelResponse, supabase: Sup
   const { data: rows, error } = await supabase
     .from('library_photos')
     .select('id, storage_path')
+    .eq('is_visible', true)
     .order('id', { ascending: true });
 
   if (error) {

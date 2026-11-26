@@ -151,6 +151,23 @@ async function handleDelete(req: VercelRequest, res: VercelResponse) {
   return res.status(200).json({ ok: true });
 }
 
+async function handleToggleLibraryVisibility(req: VercelRequest, res: VercelResponse) {
+  const { id, visible } = req.body || {};
+  if ((typeof id !== 'string' && typeof id !== 'number') || typeof visible !== 'boolean') {
+    return sendError(res, 400, 'Missing id or visible');
+  }
+
+  const supabase = getSupabaseClient(res);
+  if (!supabase) return;
+
+  const { error } = await supabase.from('library_photos').update({ is_visible: visible }).eq('id', id);
+  if (error) {
+    console.error('toggle-library-visibility update failed', error);
+    return sendError(res, 502, 'Could not update photo');
+  }
+  return res.status(200).json({ ok: true });
+}
+
 async function handleViewAs(req: VercelRequest, res: VercelResponse) {
   const { userId } = req.body || {};
   if (typeof userId !== 'string' || !userId.trim()) {
@@ -179,5 +196,6 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
   const { action } = req.body || {};
   if (action === 'delete') return handleDelete(req, res);
   if (action === 'view-as') return handleViewAs(req, res);
+  if (action === 'toggle-library-visibility') return handleToggleLibraryVisibility(req, res);
   return sendError(res, 400, 'Unknown action');
 };
