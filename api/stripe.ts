@@ -6,6 +6,8 @@ import { sendError } from './_lib/http.js';
 
 const PRICE_CENTS = 5000; // $50 -- unlocks downloads + raises the target-photo cap
 const REFERRAL_COUPON_ID = 'referral-15off'; // $15 off, auto-applied when checking out with a referred_by_code
+const FREE_PROMO_CODE = 'CLAUDEFRIENDS100'; // matches promo.js's uppercased storage format
+const FREE_PROMO_COUPON_ID = 'claude-friends-100'; // 100% off, capped at 50 redemptions in Stripe
 
 async function buffer(readable: VercelRequest): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -109,7 +111,7 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
   }
 
   const table = identity.column === 'user_id' ? 'profiles' : 'submissions';
-  const ownerSelect = table === 'profiles' ? 'name, email, paid_at, referred_by_code' : 'name, email, paid_at';
+  const ownerSelect = table === 'profiles' ? 'name, email, paid_at, referred_by_code, signup_promo_code' : 'name, email, paid_at';
   const { data: owner, error: ownerError } = await supabase.from(table).select(ownerSelect).eq('id', identity.id).maybeSingle();
 
   if (ownerError || !owner) {
@@ -136,6 +138,11 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
     hasReferralDiscount = Boolean(referrer);
   }
 
+  // Auto-applies whenever the account signed up through a free-promo link
+  // (e.g. ?promo=CLAUDEFRIENDS100) -- also no code to type, same
+  // can't-combine-with-allow_promotion_codes constraint as the referral case.
+  const hasFreePromoDiscount = table === 'profiles' && (owner as { signup_promo_code?: string }).signup_promo_code === FREE_PROMO_CODE;
+
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || 'https';
   const origin = `${proto}://${host}`;
@@ -146,31 +153,48 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
 
   const stripe = new Stripe(STRIPE_SECRET_KEY);
 
-  try {
-    const session = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      ui_mode: 'embedded_page' as Stripe.Checkout.SessionCreateParams.UiMode,
-      line_items: [
-        {
-          price_data: {
-            currency: 'usd',
-            unit_amount: PRICE_CENTS,
-            product_data: {
-              name: 'Better Hello Studio — Unlock downloads & more swaps',
-              description: 'Unlocks downloading your face-swap results and raises your swap limit from 3 to 20.',
-            },
+  const sessionParams: Stripe.Checkout.SessionCreateParams = {
+    mode: 'payment',
+    ui_mode: 'embedded_page' as Stripe.Checkout.SessionCreateParams.UiMode,
+    line_items: [
+      {
+        price_data: {
+          currency: 'usd',
+          unit_amount: PRICE_CENTS,
+          product_data: {
+            name: 'Better Hello Studio — Unlock downloads & more swaps',
+            description: 'Unlocks downloading your face-swap results and raises your swap limit from 3 to 20.',
           },
-          quantity: 1,
         },
-      ],
-      customer_email: (owner as { email?: string }).email || undefined,
-      client_reference_id: String(identity.id),
-      metadata: { ownerColumn: identity.column, ownerId: String(identity.id) },
-      ...(hasReferralDiscount ? { discounts: [{ coupon: REFERRAL_COUPON_ID }] } : { allow_promotion_codes: true }),
-      // Embedded Checkout auto-navigates the page here once payment succeeds --
-      // there's no separate cancel_url since the user just closes the modal instead.
-      return_url: `${origin}/results?${returnParams.toString()}`,
-    });
+        quantity: 1,
+      },
+    ],
+    customer_email: (owner as { email?: string }).email || undefined,
+    client_reference_id: String(identity.id),
+    metadata: { ownerColumn: identity.column, ownerId: String(identity.id) },
+    // Embedded Checkout auto-navigates the page here once payment succeeds --
+    // there's no separate cancel_url since the user just closes the modal instead.
+    return_url: `${origin}/results?${returnParams.toString()}`,
+  };
+
+  const discountParams: Partial<Stripe.Checkout.SessionCreateParams> = hasReferralDiscount
+    ? { discounts: [{ coupon: REFERRAL_COUPON_ID }] }
+    : hasFreePromoDiscount
+      ? { discounts: [{ coupon: FREE_PROMO_COUPON_ID }] }
+      : { allow_promotion_codes: true };
+
+  try {
+    let session: Stripe.Checkout.Session;
+    try {
+      session = await stripe.checkout.sessions.create({ ...sessionParams, ...discountParams });
+    } catch (err) {
+      // The free-promo coupon has a redemption cap, so it can run out --
+      // fall back to a normal priced checkout instead of hard-failing once
+      // the cap is hit, rather than stranding whoever redeems past it.
+      if (!hasFreePromoDiscount) throw err;
+      console.error('Free-promo checkout session creation failed, retrying without discount', err);
+      session = await stripe.checkout.sessions.create({ ...sessionParams, allow_promotion_codes: true });
+    }
 
     return res.status(200).json({ clientSecret: session.client_secret, publishableKey: STRIPE_PUBLISHABLE_KEY });
   } catch (err) {

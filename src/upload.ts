@@ -2,9 +2,11 @@ import { createClient } from '@supabase/supabase-js';
 import { createMaskCanvasEditor, detectFaces, selectFace, type MaskTool } from 'shared';
 import { normalizePhone } from './phone.js';
 import { captureReferralCode, getReferralCode } from './referral.js';
+import { capturePromoCode, getPromoCode } from './promo.js';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './supabaseConfig.js';
 
 captureReferralCode();
+capturePromoCode();
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
@@ -1698,7 +1700,7 @@ signinOtpForm.addEventListener('submit', async (e) => {
   if (signinIsSignup) {
     const { data: existingProfile } = await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle();
     if (!existingProfile) {
-      const profilePayload = { id: user.id, name: signinPendingName, email: signinPendingEmail, phone: signinPendingPhone, referred_by_code: getReferralCode() };
+      const profilePayload = { id: user.id, name: signinPendingName, email: signinPendingEmail, phone: signinPendingPhone, referred_by_code: getReferralCode(), signup_promo_code: getPromoCode() };
       let profileError: unknown = null;
       // Retry once -- a transient network blip here would otherwise silently
       // leave the signed-in user with no profile row, so every later lookup

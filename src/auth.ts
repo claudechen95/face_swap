@@ -1,9 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 import { normalizePhone } from './phone.js';
 import { captureReferralCode, getReferralCode } from './referral.js';
+import { capturePromoCode, getPromoCode } from './promo.js';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './supabaseConfig.js';
 
 captureReferralCode();
+capturePromoCode();
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
@@ -236,7 +238,7 @@ if (modal) {
       const { data: existingProfile } = await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle();
 
       if (!existingProfile) {
-        const profilePayload = { id: user.id, name: pendingName, email: pendingEmail, phone: pendingPhone, referred_by_code: getReferralCode() };
+        const profilePayload = { id: user.id, name: pendingName, email: pendingEmail, phone: pendingPhone, referred_by_code: getReferralCode(), signup_promo_code: getPromoCode() };
         let profileError: unknown = null;
         // Retry once -- a transient network blip here would otherwise silently
         // leave the signed-in user with no profile row, so every later lookup
