@@ -435,7 +435,6 @@ const targetFileList = targetSection.querySelector<HTMLElement>('.file-list')!;
 const targetSubEl = targetSection.querySelector<HTMLElement>('[data-sub]')!;
 const targetHelpers = createFileList(targetFileList);
 const libraryGrid = targetSection.querySelector<HTMLElement>('[data-library-grid]')!;
-const libraryShowMoreBtn = targetSection.querySelector<HTMLButtonElement>('[data-library-show-more]')!;
 const libraryErrorEl = targetSection.querySelector<HTMLElement>('.library-error')!;
 const targetLockedEl = targetSection.querySelector<HTMLElement>('[data-target-locked]')!;
 const targetLockedMsgEl = targetSection.querySelector<HTMLElement>('[data-target-locked-msg]')!;
@@ -448,9 +447,7 @@ interface LibraryPhoto {
   url: string;
 }
 
-const LIBRARY_BATCH_SIZE = 24;
 let libraryPhotos: LibraryPhoto[] = [];
-let libraryShownCount = 0;
 let selectedLibraryPaths = new Set<string>();
 
 let targetRemaining = 0;
@@ -534,18 +531,8 @@ function buildLibraryCard(photo: LibraryPhoto) {
   btn.addEventListener('click', () => toggleLibrarySelection(photo, btn));
 }
 
-function renderNextLibraryBatch() {
-  const previousHeight = libraryGrid.scrollHeight;
-  const isFirstBatch = libraryShownCount === 0;
-
-  const batch = libraryPhotos.slice(libraryShownCount, libraryShownCount + LIBRARY_BATCH_SIZE);
-  batch.forEach(buildLibraryCard);
-  libraryShownCount += batch.length;
-  libraryShowMoreBtn.hidden = libraryShownCount >= libraryPhotos.length;
-
-  if (!isFirstBatch) {
-    libraryGrid.scrollTo({ top: previousHeight, behavior: 'smooth' });
-  }
+function renderLibraryPhotos() {
+  libraryPhotos.forEach(buildLibraryCard);
 }
 
 function applyLibrarySelectionState(photo: LibraryPhoto, cardEl: HTMLButtonElement, selected: boolean) {
@@ -631,8 +618,6 @@ async function toggleLibrarySelection(photo: LibraryPhoto, cardEl: HTMLButtonEle
   }
   await fetchAndRenderResults();
 }
-
-libraryShowMoreBtn.addEventListener('click', renderNextLibraryBatch);
 
 async function handleTargetFiles(fileListInput: FileList) {
   targetErrorEl.hidden = true;
@@ -1842,7 +1827,7 @@ async function init() {
       if (libraryResponse.ok) {
         const libraryData = await libraryResponse.json();
         libraryPhotos = libraryData.photos || [];
-        renderNextLibraryBatch();
+        renderLibraryPhotos();
       }
     } catch (err) {
       console.error('library fetch failed', err);

@@ -114,8 +114,6 @@
 .library-card-check{position:absolute;top:4px;right:4px;width:18px;height:18px;border-radius:50%;background:#fff;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:11px;color:transparent}
 .library-card.is-selected .library-card-check{background:var(--blue);border-color:var(--blue);color:#fff}
 .library-card.is-pending{opacity:.5;pointer-events:none}
-.library-show-more{display:block;margin:12px auto 0;background:none;border:none;padding:0 0 4px;appearance:none;font-family:var(--sans);font-size:14px;font-weight:600;color:var(--ink);border-bottom:1px solid var(--ink);cursor:pointer}
-.library-show-more span{margin-left:5px}
 
 .library-divider{display:flex;align-items:center;gap:12px;font:11px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:#747b8d;margin:24px 0}
 .library-divider::before,.library-divider::after{content:'';flex:1;height:1px;background:var(--line)}
