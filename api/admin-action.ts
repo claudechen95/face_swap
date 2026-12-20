@@ -4,6 +4,7 @@ import { requireAdminAuth } from './_lib/adminAuth.js';
 import * as viewAsToken from './_lib/viewAsToken.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
 import { sendError } from './_lib/http.js';
+import { getOrCreatePromoLink, normalizeHandle } from './_lib/promoLinks.js';
 import { USER_PHOTOS_BUCKET } from './_lib/constants.js';
 
 function slugify(value: unknown): string {
@@ -168,6 +169,25 @@ async function handleToggleLibraryVisibility(req: VercelRequest, res: VercelResp
   return res.status(200).json({ ok: true });
 }
 
+// Returns the creator's one-time signup link (same link on every repeat request
+// for the same handle) -- minted from the admin promo page.
+async function handleMintPromoLink(req: VercelRequest, res: VercelResponse) {
+  const handle = normalizeHandle((req.body || {}).handle);
+  if (!handle) return sendError(res, 400, 'Missing or invalid Instagram handle');
+
+  const supabase = getSupabaseClient(res);
+  if (!supabase) return;
+  const result = await getOrCreatePromoLink(supabase, handle);
+  if (!result) return sendError(res, 500, 'Could not create promo link');
+
+  return res.status(200).json({
+    handle,
+    code: result.code,
+    link: `https://faceswap.fit/?promo=${result.code}`,
+    alreadyIssued: result.alreadyIssued,
+  });
+}
+
 async function handleViewAs(req: VercelRequest, res: VercelResponse) {
   const { userId } = req.body || {};
   if (typeof userId !== 'string' || !userId.trim()) {
@@ -196,6 +216,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
   const { action } = req.body || {};
   if (action === 'delete') return handleDelete(req, res);
   if (action === 'view-as') return handleViewAs(req, res);
+  if (action === 'mint-promo-link') return handleMintPromoLink(req, res);
   if (action === 'toggle-library-visibility') return handleToggleLibraryVisibility(req, res);
   return sendError(res, 400, 'Unknown action');
 };

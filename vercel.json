@@ -11,7 +11,6 @@
     "api/admin-pipeline-action.ts": { "maxDuration": 30 }
   },
   "rewrites": [
-    { "source": "/promo-link", "destination": "/api/stripe?action=promo-link" },
     { "source": "/admin", "destination": "/api/admin" },
     { "source": "/admin-pipeline", "destination": "/api/admin?page=pipeline" },
     { "source": "/upload", "destination": "/upload.html" },

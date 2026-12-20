@@ -124,7 +124,7 @@ const PIPELINE_HTML = `<!doctype html>
 <body>
 <header>
   <h1>Pipeline</h1>
-  <nav style="display:flex;gap:12px;"><a href="/api/admin" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Leads</a><a href="/api/admin?page=library" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Library</a></nav>
+  <nav style="display:flex;gap:12px;"><a href="/api/admin" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Leads</a><a href="/api/admin?page=library" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Library</a><a href="/api/admin?page=promo" style="color:#8ab4ff;font-size:12px;text-decoration:none;">Promo links</a></nav>
   <select id="project"></select>
   <button id="newProjectBtn">+ New project</button>
   <button id="deleteProjectBtn" style="color:#f88;border-color:#633;">Delete project</button>
@@ -253,7 +253,7 @@ async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) 
     </style>
   </head>
   <body>
-    <nav><a href="/api/admin">Leads</a><a href="/api/admin?page=pipeline">Pipeline</a><a href="/api/admin?page=library">Library</a></nav>
+    <nav><a href="/api/admin">Leads</a><a href="/api/admin?page=pipeline">Pipeline</a><a href="/api/admin?page=library">Library</a><a href="/api/admin?page=promo">Promo links</a></nav>
     <h1>Library photos</h1>
     <p class="sub"><span id="visibleCount">${visibleCount}</span> of ${rows.length} visible to leads. Check a photo to show it in the upload flow, uncheck to hide it.</p>
     <div class="grid">${tiles}</div>
@@ -292,6 +292,112 @@ async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) 
   return res.status(200).send(html);
 }
 
+// One-time creator promo links: type an Instagram handle, get that creator's
+// unique link (the same link on every repeat for the same handle). Served from
+// this function under ?page=promo to stay under Vercel's function cap; minting
+// posts to admin-action.ts's mint-promo-link action, so it sits behind the same
+// admin auth as everything else (no key in any URL).
+async function handlePromoPage(res: VercelResponse, supabase: SupabaseClient) {
+  const { data: rows, error } = await supabase
+    .from('promo_links')
+    .select('handle, code, claimed_by, claimed_at, created_at')
+    .order('created_at', { ascending: false });
+  if (error) {
+    console.error('admin promo_links query failed', error);
+    return res.status(500).send('Could not load promo links');
+  }
+
+  const tableRows = rows
+    .map((row) => {
+      const link = `https://faceswap.fit/?promo=${row.code}`;
+      return `<tr><td>@${escapeHtml(row.handle)}</td><td><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></td><td>${row.claimed_by ? 'Redeemed ' + escapeHtml(new Date(row.claimed_at).toLocaleDateString('en-US')) : 'Unused'}</td></tr>`;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Promo links — Better Hello Studio admin</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <style>
+      :root { --ink:#10162a; --paper:#f7f5ef; --blue:#315cff; --line:rgba(16,22,42,.15); }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--paper); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 40px 32px; }
+      h1 { font-size: 24px; letter-spacing: -.02em; margin: 0 0 4px; }
+      p.sub { color: #5a6173; margin: 0 0 20px; font-size: 14px; }
+      nav { margin-bottom: 20px; }
+      nav a { color: var(--blue); font-size: 13px; margin-right: 16px; text-decoration: none; }
+      nav a:hover { text-decoration: underline; }
+      form { display: flex; gap: 8px; margin-bottom: 12px; max-width: 520px; }
+      input { flex: 1; padding: 9px 11px; font-size: 14px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+      button { padding: 9px 16px; font-size: 14px; font-weight: 600; border: 0; border-radius: 6px; background: var(--blue); color: #fff; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      #result { min-height: 22px; margin-bottom: 28px; font-size: 14px; word-break: break-all; }
+      #result.error { color: #b3261e; }
+      table { border-collapse: collapse; width: 100%; max-width: 900px; font-size: 13px; background: #fff; box-shadow: 0 1px 3px rgba(16,22,42,.08); }
+      th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); word-break: break-all; }
+      th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #5a6173; }
+      td a { color: var(--blue); }
+    </style>
+  </head>
+  <body>
+    <nav><a href="/api/admin">Leads</a><a href="/api/admin?page=pipeline">Pipeline</a><a href="/api/admin?page=library">Library</a><a href="/api/admin?page=promo">Promo links</a></nav>
+    <h1>Promo links</h1>
+    <p class="sub">One free-unlock link per creator. Enter their Instagram handle (or profile URL) - asking again for the same handle returns the same link. Each link works for one account only.</p>
+    <form id="mintForm">
+      <input id="handleInput" name="handle" placeholder="@instagram_handle" autocomplete="off" required />
+      <button id="mintBtn" type="submit">Get link</button>
+    </form>
+    <div id="result" aria-live="polite"></div>
+    <table>
+      <thead><tr><th>Creator</th><th>Link</th><th>Status</th></tr></thead>
+      <tbody id="linkRows">${tableRows}</tbody>
+    </table>
+    <script>
+      const form = document.getElementById('mintForm');
+      const input = document.getElementById('handleInput');
+      const btn = document.getElementById('mintBtn');
+      const result = document.getElementById('result');
+      const rowsEl = document.getElementById('linkRows');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        btn.disabled = true;
+        result.className = '';
+        result.textContent = '';
+        try {
+          const res = await fetch('/api/admin-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'mint-promo-link', handle: input.value }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Request failed');
+          result.textContent = data.link;
+          result.dataset.link = data.link;
+          if (!data.alreadyIssued) {
+            const tr = document.createElement('tr');
+            const cells = ['@' + data.handle, data.link, 'Unused'];
+            cells.forEach((text) => { const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); });
+            rowsEl.prepend(tr);
+          }
+        } catch (err) {
+          result.className = 'error';
+          result.textContent = err.message;
+        }
+        btn.disabled = false;
+      });
+    </script>
+  </body>
+</html>`;
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  return res.status(200).send(html);
+}
+
 module.exports = async function handler(req: VercelRequest, res: VercelResponse) {
   if (!requireAdminAuth(req, res)) return;
 
@@ -306,6 +412,10 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
 
   if (req.query.page === 'library') {
     return handleLibraryPage(res, supabase);
+  }
+
+  if (req.query.page === 'promo') {
+    return handlePromoPage(res, supabase);
   }
 
   const { data: submissions, error: submissionsError } = await supabase
@@ -524,7 +634,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
     </style>
   </head>
   <body>
-    <nav style="margin-bottom:20px;"><a href="/api/admin" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Leads</a><a href="/api/admin?page=pipeline" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Pipeline</a><a href="/api/admin?page=library" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Library</a></nav>
+    <nav style="margin-bottom:20px;"><a href="/api/admin" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Leads</a><a href="/api/admin?page=pipeline" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Pipeline</a><a href="/api/admin?page=library" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Library</a><a href="/api/admin?page=promo" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Promo links</a></nav>
     <h1>Leads</h1>
     <p class="sub">${totalCount} total — ${profiles.length} signed-in account${profiles.length === 1 ? '' : 's'}, ${submissions.length} legacy link${submissions.length === 1 ? '' : 's'}.</p>
     ${
