@@ -1089,8 +1089,9 @@ targetMaskApproveBtn.addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Results section -- status + lightbox. No paywall for now: downloads are
-// unlocked for everyone.
+// Results section -- status + lightbox. Downloads are locked until the owner
+// pays (the server withholds download URLs from unpaid accounts); previews and
+// feedback stay free.
 // ---------------------------------------------------------------------------
 
 const gridEl = resultsSection.querySelector<HTMLElement>('[data-results-grid]')!;
@@ -1099,12 +1100,15 @@ const resultsEmptyEl = resultsSection.querySelector<HTMLElement>('[data-results-
 const lightbox = document.querySelector<HTMLElement>('[data-lightbox]')!;
 const lightboxImg = lightbox.querySelector<HTMLImageElement>('[data-lightbox-img]')!;
 const lightboxDownload = lightbox.querySelector<HTMLAnchorElement>('[data-lightbox-download]')!;
+const lightboxUnlockBtn = lightbox.querySelector<HTMLButtonElement>('[data-lightbox-unlock]')!;
 const lightboxCloseBtn = lightbox.querySelector<HTMLButtonElement>('[data-lightbox-close]')!;
 let lightboxLastFocused: HTMLElement | null = null;
 
 function openLightbox(url: string, downloadUrl: string | null | undefined) {
   lightboxLastFocused = document.activeElement as HTMLElement | null;
   lightboxImg.src = url;
+  lightboxDownload.hidden = !downloadUrl;
+  lightboxUnlockBtn.hidden = Boolean(downloadUrl);
   lightboxDownload.href = downloadUrl || '';
   lightbox.hidden = false;
   lightboxCloseBtn.focus();
@@ -1118,6 +1122,10 @@ function closeLightbox() {
 }
 
 lightboxCloseBtn.addEventListener('click', closeLightbox);
+lightboxUnlockBtn.addEventListener('click', () => {
+  closeLightbox();
+  openCheckout();
+});
 lightbox.addEventListener('click', (e) => {
   if (e.target === lightbox) closeLightbox();
 });
@@ -1249,11 +1257,20 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
     row.appendChild(label);
 
     if (job.status === 'done' && job.url) {
-      const link = document.createElement('a');
-      link.href = job.downloadUrl || '';
-      link.download = '';
-      link.innerHTML = '<span aria-hidden="true">↓</span>Download';
-      row.appendChild(link);
+      if (job.downloadUrl) {
+        const link = document.createElement('a');
+        link.href = job.downloadUrl;
+        link.download = '';
+        link.innerHTML = '<span aria-hidden="true">↓</span>Download';
+        row.appendChild(link);
+      } else {
+        const unlockBtn = document.createElement('button');
+        unlockBtn.type = 'button';
+        unlockBtn.className = 'result-unlock-btn';
+        unlockBtn.innerHTML = '<span aria-hidden="true">🔒</span>Unlock download';
+        unlockBtn.addEventListener('click', () => openCheckout());
+        row.appendChild(unlockBtn);
+      }
     }
     status.appendChild(row);
 
@@ -1463,6 +1480,7 @@ function hasInFlightWork(data: { jobs?: MaskReviewJob[] }): boolean {
 // instant its review modal closes, without waiting on a round trip to the
 // server (which won't reflect that status until approve-swap's own first
 // write -- see results-init.ts's handleApproveSwap).
+let isPaid = false;
 let lastResultsData: { jobs: MaskReviewJob[]; regenerateCap: number } | null = null;
 
 // Upserts rather than requiring the job to already be in lastResultsData --
@@ -1498,6 +1516,7 @@ async function fetchAndRenderResults(): Promise<{ jobs?: MaskReviewJob[]; regene
   });
   if (!response.ok) return null;
   const data = await response.json();
+  isPaid = Boolean(data.paid);
   lastResultsData = { jobs: data.jobs || [], regenerateCap: data.regenerateCap };
   renderJobs(lastResultsData.jobs, lastResultsData.regenerateCap);
   return data;
@@ -1818,9 +1837,11 @@ async function init() {
     updateTargetSub();
 
     // Results section.
+    isPaid = Boolean(resultsData.paid);
     renderJobs(resultsData.jobs || [], resultsData.regenerateCap);
 
     showState('ready');
+    void handleCheckoutReturn();
 
     try {
       const libraryResponse = await fetch('/api/library');
@@ -1840,6 +1861,123 @@ async function init() {
     // since nothing else would ever call showState().
     console.error('init failed', err);
     loadingErrorEl.hidden = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Checkout -- embedded Stripe Checkout in a modal (api/stripe.ts creates the
+// session). Paying flips the account to paid via Stripe's webhook, which
+// lands a moment after Stripe redirects back here with ?checkout=success --
+// handleCheckoutReturn polls until the server reports paid.
+// ---------------------------------------------------------------------------
+
+const checkoutModal = document.querySelector<HTMLElement>('[data-checkout-modal]')!;
+const checkoutMountEl = checkoutModal.querySelector<HTMLElement>('[data-checkout-mount]')!;
+const checkoutErrorEl = checkoutModal.querySelector<HTMLElement>('[data-checkout-error]')!;
+const checkoutLoadingEl = checkoutModal.querySelector<HTMLElement>('[data-checkout-loading]')!;
+const checkoutCloseBtn = checkoutModal.querySelector<HTMLButtonElement>('[data-checkout-close]')!;
+const checkoutStatusEl = document.querySelector<HTMLElement>('[data-checkout-status]')!;
+
+type EmbeddedCheckout = { mount(el: HTMLElement): void; destroy(): void };
+type StripeJs = (publishableKey: string) => { createEmbeddedCheckoutPage(opts: { fetchClientSecret: () => Promise<string> }): Promise<EmbeddedCheckout> };
+
+let stripeJsPromise: Promise<StripeJs> | null = null;
+function loadStripeJs(): Promise<StripeJs> {
+  if (!stripeJsPromise) {
+    stripeJsPromise = new Promise<StripeJs>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://js.stripe.com/v3';
+      script.onload = () => resolve((window as unknown as { Stripe: StripeJs }).Stripe);
+      script.onerror = () => {
+        stripeJsPromise = null;
+        reject(new Error('Could not load Stripe'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return stripeJsPromise;
+}
+
+let embeddedCheckout: EmbeddedCheckout | null = null;
+let checkoutOpenToken = 0;
+
+function closeCheckout() {
+  checkoutOpenToken += 1; // abandons any in-flight open
+  checkoutModal.hidden = true;
+  if (embeddedCheckout) {
+    embeddedCheckout.destroy();
+    embeddedCheckout = null;
+  }
+  checkoutMountEl.replaceChildren();
+}
+
+async function openCheckout() {
+  const token = ++checkoutOpenToken;
+  checkoutErrorEl.hidden = true;
+  checkoutLoadingEl.hidden = false;
+  checkoutModal.hidden = false;
+  if (typeof posthog !== 'undefined') posthog.capture('checkout_opened');
+
+  try {
+    const [Stripe, response] = await Promise.all([
+      loadStripeJs(),
+      fetch('/api/stripe', { method: 'POST', headers: apiHeaders(), body: JSON.stringify(apiBody(null, {})) }),
+    ]);
+    const body = await response.json().catch(() => ({}));
+    if (token !== checkoutOpenToken) return;
+    if (!response.ok || !body.clientSecret) {
+      if (body.error === 'Already paid') {
+        closeCheckout();
+        await fetchAndRenderResults();
+        return;
+      }
+      throw new Error(body.error || 'Could not start checkout');
+    }
+    const checkout = await Stripe(body.publishableKey).createEmbeddedCheckoutPage({ fetchClientSecret: async () => body.clientSecret });
+    if (token !== checkoutOpenToken) {
+      checkout.destroy();
+      return;
+    }
+    embeddedCheckout = checkout;
+    checkout.mount(checkoutMountEl);
+    checkoutLoadingEl.hidden = true;
+  } catch (err) {
+    if (token !== checkoutOpenToken) return;
+    console.error('checkout failed to open', err);
+    checkoutLoadingEl.hidden = true;
+    checkoutErrorEl.textContent = "Couldn't start checkout - please try again.";
+    checkoutErrorEl.hidden = false;
+  }
+}
+
+checkoutCloseBtn.addEventListener('click', closeCheckout);
+checkoutModal.addEventListener('click', (e) => {
+  if (e.target === checkoutModal) closeCheckout();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !checkoutModal.hidden) closeCheckout();
+});
+
+async function handleCheckoutReturn() {
+  if (urlParams.get('checkout') !== 'success') return;
+  // Drop the param so a refresh doesn't replay this -- keep ?token=/?viewAs=.
+  const cleaned = new URLSearchParams(location.search);
+  cleaned.delete('checkout');
+  const qs = cleaned.toString();
+  history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+
+  checkoutStatusEl.textContent = 'Payment received - unlocking your downloads…';
+  checkoutStatusEl.hidden = false;
+  for (let attempt = 0; attempt < 15 && !isPaid; attempt += 1) {
+    await fetchAndRenderResults();
+    if (isPaid) break;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  if (isPaid) {
+    checkoutStatusEl.textContent = 'Downloads unlocked - thank you!';
+    if (typeof posthog !== 'undefined') posthog.capture('checkout_completed');
+  } else {
+    checkoutStatusEl.textContent = 'Payment received. Your downloads will unlock in a minute - refresh the page if they do not.';
   }
 }
 

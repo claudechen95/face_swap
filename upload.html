@@ -129,6 +129,7 @@
               <section class="page-section" data-section="results">
                 <h2 class="section-heading">Your results</h2>
 
+                <p class="upload-sub checkout-status" role="status" data-checkout-status hidden></p>
                 <p class="upload-sub" data-results-empty>Pick a photo above and your swaps will show up here.</p>
                 <ul class="results-grid" data-results-grid hidden></ul>
               </section>
@@ -146,7 +147,19 @@
         <img data-lightbox-img alt="" />
         <div class="lightbox-footer">
           <a data-lightbox-download download><span aria-hidden="true">↓</span> Download</a>
+          <button type="button" class="result-unlock-btn" data-lightbox-unlock hidden><span aria-hidden="true">🔒</span> Unlock download</button>
         </div>
+      </div>
+    </div>
+
+    <div class="modal-overlay" data-checkout-modal hidden>
+      <div class="modal-panel checkout-modal-panel">
+        <button class="modal-close" type="button" data-checkout-close aria-label="Close">✕</button>
+        <h3>Unlock your downloads</h3>
+        <p class="modal-sub">One-time payment. Download every swap in full resolution and raise your swap limit.</p>
+        <p class="upload-sub" data-checkout-loading>Loading checkout…</p>
+        <p class="upload-error" role="alert" hidden data-checkout-error></p>
+        <div data-checkout-mount></div>
       </div>
     </div>
 

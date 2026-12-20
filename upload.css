@@ -152,3 +152,10 @@
 .mask-canvas-label{font:600 12px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:#4f5770;margin:0 0 8px}
 
 @media(max-width:750px){.upload-page{padding:40px 0 60px}.upload-card{padding:30px 24px}.results-grid{grid-template-columns:1fr 1fr}.library-grid{grid-template-columns:repeat(3,1fr)}.mask-editor{flex-direction:column;gap:16px}.mask-editor-tools{flex-wrap:wrap;row-gap:8px}.mask-editor-tools label{flex:1 1 100%}}
+
+.result-unlock-btn{display:inline-flex;align-items:center;gap:5px;font:600 12px var(--sans);color:var(--ink);background:none;border:0;border-bottom:1px solid var(--ink);padding:0 0 2px;cursor:pointer;transition:color .15s,border-color .15s}
+.result-unlock-btn:hover{color:var(--blue);border-color:var(--blue)}
+.lightbox-footer .result-unlock-btn{font-size:13px}
+.lightbox-footer [hidden]{display:none}
+.checkout-modal-panel{max-width:520px;max-height:92vh;overflow-y:auto}
+.checkout-status{font-weight:600;color:var(--ink)}

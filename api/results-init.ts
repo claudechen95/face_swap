@@ -11,6 +11,61 @@ import { USER_PHOTOS_BUCKET, SWAP_LIBRARY_BUCKET, type Identity } from './_lib/c
 
 const SIGNED_URL_TTL = 3600;
 
+// Unpaid accounts only ever see a small, heavily compressed copy of each
+// result -- the full-resolution file is what the paywall protects, so it must
+// never be signed for them (a signed preview of the original could be saved
+// straight from the browser). The copy lives next to the original under
+// results/preview/ and is rewritten whenever the original is.
+const PREVIEW_MAX_EDGE = 480;
+const PREVIEW_JPEG_QUALITY = 55;
+
+function previewPathFor(resultPath: string): string {
+  return resultPath.replace(/\/results\/([^/]+)$/, '/results/preview/$1');
+}
+
+async function writePreview(supabase: SupabaseClient, resultPath: string, fullBuffer?: Buffer): Promise<boolean> {
+  let source = fullBuffer;
+  if (!source) {
+    const { data, error } = await supabase.storage.from(USER_PHOTOS_BUCKET).download(resultPath);
+    if (error || !data) {
+      console.error('preview source download failed', resultPath, error);
+      return false;
+    }
+    source = Buffer.from(await data.arrayBuffer());
+  }
+  const preview = await sharp(source).rotate().resize({ width: PREVIEW_MAX_EDGE, height: PREVIEW_MAX_EDGE, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: PREVIEW_JPEG_QUALITY }).toBuffer();
+  const { error } = await supabase.storage.from(USER_PHOTOS_BUCKET).upload(previewPathFor(resultPath), preview, { contentType: 'image/jpeg', upsert: true });
+  if (error) {
+    console.error('preview upload failed', resultPath, error);
+    return false;
+  }
+  return true;
+}
+
+// Signed URLs for the low-res copies, creating any that don't exist yet
+// (results from before this existed, or written by the admin pipeline).
+async function signPreviews(supabase: SupabaseClient, resultPaths: string[]): Promise<Record<string, string | null>> {
+  const previewPaths = resultPaths.map(previewPathFor);
+  const first = await supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(previewPaths, SIGNED_URL_TTL);
+  if (first.error) throw first.error;
+  const out: Record<string, string | null> = {};
+  const missing: string[] = [];
+  resultPaths.forEach((path, i) => {
+    const entry = first.data[i]!;
+    if (entry.signedUrl && !entry.error) out[path] = entry.signedUrl;
+    else missing.push(path);
+  });
+  if (missing.length) {
+    await Promise.all(missing.map((path) => writePreview(supabase, path)));
+    const second = await supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(missing.map(previewPathFor), SIGNED_URL_TTL);
+    if (second.error) throw second.error;
+    missing.forEach((path, i) => {
+      out[path] = second.data[i]!.signedUrl || null;
+    });
+  }
+  return out;
+}
+
 // Folded into this file (rather than separate api/feedback.ts and
 // api/regenerate.ts) because Vercel's Hobby plan caps a deployment at 12
 // Serverless Functions and this project was already at that cap -- same
@@ -350,7 +405,17 @@ async function handleApproveSwap(req: VercelRequest, res: VercelResponse, supaba
     const { error: updateError } = await supabase.from('swap_jobs').update({ status: 'done', result_storage_path: resultPath, error: null }).eq('id', jobId);
     if (updateError) throw updateError;
 
-    const { data: signed } = await supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrl(resultPath, SIGNED_URL_TTL);
+    // Always refreshed alongside the original (regenerate overwrites the
+    // same path), so an unpaid account never sees a stale preview.
+    await writePreview(supabase, resultPath, resultBuffer);
+
+    const { data: ownerRow } = await supabase
+      .from(identity.column === 'user_id' ? 'profiles' : 'submissions')
+      .select('paid_at')
+      .eq('id', identity.id)
+      .maybeSingle();
+    const servedPath = (ownerRow as { paid_at?: string } | null)?.paid_at ? resultPath : previewPathFor(resultPath);
+    const { data: signed } = await supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrl(servedPath, SIGNED_URL_TTL);
     return res.status(200).json({ ok: true, status: 'done', resultUrl: signed ? signed.signedUrl : null });
   } catch (err) {
     console.error('Ideogram swap failed', err);
@@ -405,29 +470,30 @@ async function handleInit(req: VercelRequest, res: VercelResponse, supabase: Sup
   let previewByPath: Record<string, string | null> = {};
   let downloadByPath: Record<string, string | null> = {};
   if (donePaths.length) {
-    // No paywall for now -- download URLs (which set Content-Disposition:
-    // attachment so the browser actually saves the file instead of
-    // navigating to it) are issued unconditionally, same as preview URLs.
-    // download: true adds that header to Supabase's response -- without it,
-    // the <a download> attribute is silently ignored for cross-origin URLs
-    // (storage lives on a different origin than the app) and clicking
-    // "Download" just navigates to the image instead of saving it.
-    const [previewResult, downloadResult] = await Promise.all([
-      supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(donePaths, SIGNED_URL_TTL),
-      supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(donePaths, SIGNED_URL_TTL, { download: 'better-hello-studio-swap.jpg' }),
-    ]);
-
-    if (previewResult.error) {
-      console.error('createSignedUrls (preview) failed', previewResult.error);
+    // Download URLs (which set Content-Disposition: attachment so the browser
+    // actually saves the file instead of navigating to it) are only issued
+    // once the owner has paid -- an unpaid account gets none, so the lock
+    // can't be bypassed from the browser. download: true adds that header to
+    // Supabase's response; without it, the <a download> attribute is silently
+    // ignored for cross-origin URLs (storage lives on a different origin than
+    // the app) and clicking "Download" just navigates to the image instead.
+    try {
+      if (paid) {
+        const [previewResult, downloadResult] = await Promise.all([
+          supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(donePaths, SIGNED_URL_TTL),
+          supabase.storage.from(USER_PHOTOS_BUCKET).createSignedUrls(donePaths, SIGNED_URL_TTL, { download: 'better-hello-studio-swap.jpg' }),
+        ]);
+        if (previewResult.error) throw previewResult.error;
+        if (downloadResult.error) throw downloadResult.error;
+        previewByPath = Object.fromEntries(donePaths.map((path, i) => [path, previewResult.data[i]!.signedUrl]));
+        downloadByPath = Object.fromEntries(donePaths.map((path, i) => [path, downloadResult.data[i]!.signedUrl]));
+      } else {
+        previewByPath = await signPreviews(supabase, donePaths);
+      }
+    } catch (signError) {
+      console.error('createSignedUrls (results) failed', signError);
       return sendError(res, 500, 'Could not verify link');
     }
-    if (downloadResult.error) {
-      console.error('createSignedUrls (download) failed', downloadResult.error);
-      return sendError(res, 500, 'Could not verify link');
-    }
-
-    previewByPath = Object.fromEntries(donePaths.map((path, i) => [path, previewResult.data[i]!.signedUrl]));
-    downloadByPath = Object.fromEntries(donePaths.map((path, i) => [path, downloadResult.data[i]!.signedUrl]));
   }
 
   // A target photo has no swap_jobs row at all until the pipeline actually
