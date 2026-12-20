@@ -3,6 +3,8 @@ import Stripe from 'stripe';
 import { resolveIdentity } from './_lib/identity.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
 import { sendError } from './_lib/http.js';
+import { safeEqual } from './_lib/adminAuth.js';
+import { CREATOR_PROMO_COUPON_ID, claimPromoCode, getOrCreatePromoLink, normalizeHandle } from './_lib/promoLinks.js';
 
 const PRICE_CENTS = 5000; // $50 -- unlocks downloads + raises the target-photo cap
 const REFERRAL_COUPON_ID = 'referral-15off'; // $15 off, auto-applied when checking out with a referred_by_code
@@ -141,7 +143,14 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
   // Auto-applies whenever the account signed up through a free-promo link
   // (e.g. ?promo=CLAUDEFRIENDS100) -- also no code to type, same
   // can't-combine-with-allow_promotion_codes constraint as the referral case.
-  const hasFreePromoDiscount = table === 'profiles' && (owner as { signup_promo_code?: string }).signup_promo_code === FREE_PROMO_CODE;
+  const signupPromoCode = table === 'profiles' ? (owner as { signup_promo_code?: string }).signup_promo_code : undefined;
+  const hasLegacyPromoDiscount = signupPromoCode === FREE_PROMO_CODE;
+  // Per-creator codes (minted via the promo-link route) are one-time use: the
+  // code came from the client, so claiming it is re-checked here server-side.
+  const hasCreatorPromoDiscount =
+    !hasLegacyPromoDiscount && Boolean(signupPromoCode) && (await claimPromoCode(supabase, signupPromoCode as string, String(identity.id)));
+  const hasFreePromoDiscount = hasLegacyPromoDiscount || hasCreatorPromoDiscount;
+  const freePromoCouponId = hasCreatorPromoDiscount ? CREATOR_PROMO_COUPON_ID : FREE_PROMO_COUPON_ID;
 
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || 'https';
@@ -180,7 +189,7 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
   const discountParams: Partial<Stripe.Checkout.SessionCreateParams> = hasReferralDiscount
     ? { discounts: [{ coupon: REFERRAL_COUPON_ID }] }
     : hasFreePromoDiscount
-      ? { discounts: [{ coupon: FREE_PROMO_COUPON_ID }] }
+      ? { discounts: [{ coupon: freePromoCouponId }] }
       : { allow_promotion_codes: true };
 
   try {
@@ -203,7 +212,38 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
   }
 }
 
+// GET /promo-link?handle=<instagram handle>&key=<PROMO_MINT_KEY> -- returns the
+// one-time signup link for a creator (same link on every repeat request).
+// Lives in this file to stay under Vercel Hobby's 12-function cap.
+async function handleMintPromoLink(req: VercelRequest, res: VercelResponse) {
+  const { PROMO_MINT_KEY } = process.env;
+  if (!PROMO_MINT_KEY) {
+    console.error('Missing PROMO_MINT_KEY env var');
+    return sendError(res, 500, 'Server misconfigured');
+  }
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  if (!safeEqual(key, PROMO_MINT_KEY)) return sendError(res, 401, 'Invalid key');
+
+  const handle = normalizeHandle(req.query.handle);
+  if (!handle) return sendError(res, 400, 'Missing or invalid Instagram handle');
+
+  const supabase = getSupabaseClient(res);
+  if (!supabase) return;
+  const result = await getOrCreatePromoLink(supabase, handle);
+  if (!result) return sendError(res, 500, 'Could not create promo link');
+
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({
+    handle,
+    code: result.code,
+    link: `https://faceswap.fit/?promo=${result.code}`,
+    alreadyIssued: result.alreadyIssued,
+  });
+}
+
 module.exports = async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method === 'GET' && req.query.action === 'promo-link') return handleMintPromoLink(req, res);
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return sendError(res, 405, 'Method not allowed');
