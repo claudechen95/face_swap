@@ -1178,13 +1178,11 @@ async function requestRegenerate(targetPhotoId: number | undefined): Promise<Mas
 }
 
 function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
-  // mask_review never gets its own card -- the moment a target is picked,
-  // its review happens right there in the auto-opened modal (see
-  // toggleLibrarySelection/handleTargetFiles), and closing without approving
-  // undoes the pick entirely (see closeTargetMaskModal). So by the time this
-  // renders, nothing should still be sitting in that status -- the results
-  // section only ever shows real progress.
-  const jobs = allJobs.filter((job) => job.status !== 'mask_review');
+  // mask_review jobs that still have a job row (a closed review modal after a
+  // Try again/Regenerate, a tab closed mid-review, an upload whose modal never
+  // opened) used to be hidden here, leaving the photo stuck with no way to run
+  // its swap. They now get a card with a button that reopens the review.
+  const jobs = allJobs.filter((job) => job.status !== 'mask_review' || job.jobId);
 
   gridEl.innerHTML = '';
   if (!jobs.length) {
@@ -1201,6 +1199,7 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
     queued: 'Queued',
     processing: 'Processing',
     needs_review: 'In review',
+    mask_review: 'Needs your OK',
   };
 
   jobs.forEach((job) => {
@@ -1227,7 +1226,7 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
     // (just pending/completed/failed, see shared/src/ideogram.ts), so the
     // bar below is a simulation calibrated off historical swap durations
     // (see tickProgressBars), not a real completion fraction.
-    if (job.status === 'processing' && job.targetUrl) {
+    if ((job.status === 'processing' || job.status === 'mask_review') && job.targetUrl) {
       const photoWrap = document.createElement('div');
       photoWrap.className = 'result-card-photo is-static';
       const img = document.createElement('img');
@@ -1236,7 +1235,7 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
       photoWrap.appendChild(img);
       li.appendChild(photoWrap);
 
-      if (job.processingStartedAt) {
+      if (job.status === 'processing' && job.processingStartedAt) {
         photoWrap.appendChild(buildProgressRing(job.processingStartedAt));
       }
     }
@@ -1390,6 +1389,21 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
 
       feedback.append(likeBtn, dislikeBtn, editBtn, regenBtn);
       status.append(feedback, editForm);
+    }
+
+    if (job.status === 'mask_review') {
+      const sub = document.createElement('p');
+      sub.className = 'result-card-status-sub';
+      sub.textContent = 'Ready to swap — review the highlighted area, then run it.';
+      const reviewBtn = document.createElement('button');
+      reviewBtn.type = 'button';
+      reviewBtn.className = 'button-link';
+      reviewBtn.textContent = 'Review & run swap';
+      reviewBtn.addEventListener('click', async () => {
+        await openTargetMaskModal(job);
+        pollForUpdates();
+      });
+      status.append(sub, reviewBtn);
     }
 
     if (job.status === 'failed') {
