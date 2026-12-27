@@ -437,8 +437,36 @@ async function handleApproveSwap(req: VercelRequest, res: VercelResponse, supaba
     return res.status(200).json({ ok: true, status: 'done', resultUrl: signed ? signed.signedUrl : null });
   } catch (err) {
     console.error('Ideogram swap failed', err);
-    await supabase.from('swap_jobs').update({ status: 'failed', error: String((err as Error)?.message || err) }).eq('id', jobId);
-    return res.status(200).json({ ok: true, status: 'failed', error: String((err as Error)?.message || err) });
+    const errorMessage = String((err as Error)?.message || err);
+    await supabase.from('swap_jobs').update({ status: 'failed', error: errorMessage }).eq('id', jobId);
+    // Push every failure to the owner's phone -- a failed swap leaves the
+    // customer stuck until someone notices, and an out-of-credit Ideogram
+    // account fails every swap until it's topped up.
+    const { NTFY_TOPIC } = process.env;
+    if (NTFY_TOPIC) {
+      const outOfCredit = /402|insufficient_funds|credit balance/i.test(errorMessage);
+      const { data: owner } = await supabase
+        .from(identity.column === 'user_id' ? 'profiles' : 'submissions')
+        .select('name')
+        .eq('id', identity.id)
+        .maybeSingle();
+      const who = (owner as { name?: string } | null)?.name || 'A customer';
+      try {
+        await fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
+          method: 'POST',
+          headers: {
+            Title: outOfCredit ? 'Ideogram out of credit - swaps failing' : 'Swap failed',
+            Tags: 'warning',
+            Priority: outOfCredit ? 'urgent' : 'high',
+            Click: 'https://faceswap.fit/admin',
+          },
+          body: `${who}'s swap (job #${jobId}) failed: ${errorMessage}`.slice(0, 1000),
+        });
+      } catch (notifyErr) {
+        console.error('ntfy notify failed', notifyErr);
+      }
+    }
+    return res.status(200).json({ ok: true, status: 'failed', error: errorMessage });
   }
 }
 
