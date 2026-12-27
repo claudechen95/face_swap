@@ -1392,6 +1392,31 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
       status.append(feedback, editForm);
     }
 
+    if (job.status === 'failed') {
+      const sub = document.createElement('p');
+      sub.className = 'result-card-status-sub';
+      sub.textContent = 'Something went wrong on our end. Try again — it won’t count toward your regenerates.';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'button-link';
+      retryBtn.textContent = 'Try again';
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Starting…';
+        try {
+          const newJob = await requestRegenerate(job.targetPhotoId);
+          await fetchAndRenderResults();
+          if (newJob) await openTargetMaskModal(newJob);
+          pollForUpdates();
+        } catch (err) {
+          console.error('retry failed swap failed', err);
+          retryBtn.disabled = false;
+          retryBtn.textContent = 'Try again';
+        }
+      });
+      status.append(sub, retryBtn);
+    }
+
     if (job.status === 'queued' || job.status === 'needs_review') {
       const sub = document.createElement('p');
       sub.className = 'result-card-status-sub';

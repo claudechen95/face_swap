@@ -143,7 +143,7 @@ async function handleRegenerate(req: VercelRequest, res: VercelResponse, supabas
 
   const { data: photo, error: photoError } = await supabase
     .from('uploaded_photos')
-    .select('id, storage_path, bucket')
+    .select('id, storage_path, bucket, regenerate_count')
     .eq('id', targetPhotoId)
     .eq(identity.column, identity.id)
     .eq('kind', 'target')
@@ -177,17 +177,24 @@ async function handleRegenerate(req: VercelRequest, res: VercelResponse, supabas
   // Atomic cap check + increment -- returns no rows if the cap was already
   // hit, so two near-simultaneous clicks on the same photo can't both slip
   // through the limit on regeneration cost.
-  const { data: claimed, error: claimError } = await supabase.rpc('claim_regenerate', {
-    p_target_photo_id: targetPhotoId,
-    p_max: MAX_REGENERATES,
-  });
+  // A failed job never produced a result the customer could judge (an
+  // Ideogram outage, out-of-credit 402, a rejected mask...), so retrying it
+  // is free -- it doesn't use up one of their regenerate slots.
+  let regenerateCount: number = (photo as { regenerate_count?: number }).regenerate_count ?? 0;
+  if (job.status !== 'failed') {
+    const { data: claimed, error: claimError } = await supabase.rpc('claim_regenerate', {
+      p_target_photo_id: targetPhotoId,
+      p_max: MAX_REGENERATES,
+    });
 
-  if (claimError) {
-    console.error('claim_regenerate failed', claimError);
-    return sendError(res, 500, 'Could not start regenerate');
-  }
-  if (!claimed || !claimed.length) {
-    return sendError(res, 400, "You've reached the regenerate limit for this photo");
+    if (claimError) {
+      console.error('claim_regenerate failed', claimError);
+      return sendError(res, 500, 'Could not start regenerate');
+    }
+    if (!claimed || !claimed.length) {
+      return sendError(res, 400, "You've reached the regenerate limit for this photo");
+    }
+    regenerateCount = claimed[0].regenerate_count;
   }
 
   // Deleting the job and recreating it fresh in mask_review (rather than just
@@ -226,7 +233,7 @@ async function handleRegenerate(req: VercelRequest, res: VercelResponse, supabas
 
   return res.status(200).json({
     ok: true,
-    regenerateCount: claimed[0].regenerate_count,
+    regenerateCount,
     job: { status: 'mask_review', jobId: newJob.jobId, targetPhotoId: photo.id, targetUrl, maskUrl: null },
   });
 }
@@ -387,12 +394,23 @@ async function handleApproveSwap(req: VercelRequest, res: VercelResponse, supaba
       sharp(Buffer.from(await targetDownload.data.arrayBuffer())).rotate().toBuffer(),
       sharp(Buffer.from(await faceDownload.data.arrayBuffer())).rotate().toBuffer(),
     ]);
+    // Ideogram rejects a mask whose size differs from its image (400 "The
+    // mask must have the same dimensions as the image"). The browser paints
+    // the mask on a canvas that need not match the stored photo's pixel size,
+    // so scale each mask onto its own (already EXIF-rotated) photo here.
+    const [targetMeta, referenceMeta] = await Promise.all([sharp(targetBuffer).metadata(), sharp(referenceBuffer).metadata()]);
+    const fitMask = (mask: Buffer, meta: sharp.Metadata) =>
+      sharp(mask).resize(meta.width!, meta.height!, { fit: 'fill', kernel: 'nearest' }).png().toBuffer();
+    const [sizedMask, sizedReferenceMask] = await Promise.all([
+      fitMask(maskBuffer, targetMeta),
+      fitMask(Buffer.from(await faceMaskDownload.data.arrayBuffer()), referenceMeta),
+    ]);
     const prompt = customInstructions ? `${IDEOGRAM_CHARACTER_PROMPT} Additional direction from the customer: ${customInstructions}` : undefined;
     const [resultUrl] = await runIdeogramSwap({
       targetBuffer,
-      maskBuffer,
+      maskBuffer: sizedMask,
       referenceBuffer,
-      referenceMaskBuffer: Buffer.from(await faceMaskDownload.data.arrayBuffer()),
+      referenceMaskBuffer: sizedReferenceMask,
       prompt,
     });
     if (!resultUrl) throw new Error('Ideogram returned no result images');
