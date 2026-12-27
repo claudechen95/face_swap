@@ -9,3 +9,4 @@ lead-generation/
 scripts/
 infra/
 .claude/
+.playwright-mcp/

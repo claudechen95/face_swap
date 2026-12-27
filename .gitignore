@@ -9,3 +9,10 @@ shared/dist/
 # Stale local runtime state from before outreach-pipeline moved to
 # lead-generation/outreach-pipeline/ -- never tracked, contains credentials.
 /outreach-pipeline/
+
+# Local data and tool output that must never be committed
+face_swap/
+downloads/
+.playwright-mcp/
+.claude/
+*.zip
