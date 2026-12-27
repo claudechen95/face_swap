@@ -1,1 +1,11 @@
 downloads/
+# The whole folder is served as static files, so anything private has to be
+# listed here.
+face_swap/
+lead-generation/
+.env*
+*.zip
+*.md
+scripts/
+infra/
+.claude/

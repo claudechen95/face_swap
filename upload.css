@@ -108,7 +108,7 @@
 .library-error{color:var(--coral);font-size:13px;margin:0 0 12px}
 .library-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;max-height:420px;overflow-y:auto}
 .library-card{position:relative;border:2px solid transparent;cursor:pointer;background:none;padding:0;display:block}
-.library-card img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover}
+.library-card img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;object-position:center top}
 .library-card:hover{border-color:var(--line)}
 .library-card.is-selected{border-color:var(--blue)}
 .library-card-check{position:absolute;top:4px;right:4px;width:18px;height:18px;border-radius:50%;background:#fff;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:11px;color:transparent}
@@ -116,6 +116,7 @@
 .library-card.is-pending{opacity:.5;pointer-events:none}
 
 .library-divider{display:flex;align-items:center;gap:12px;font:11px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:#747b8d;margin:24px 0}
+.library-divider[hidden]{display:none}
 .library-divider::before,.library-divider::after{content:'';flex:1;height:1px;background:var(--line)}
 
 .target-locked{text-align:center;border:1px dashed var(--line);padding:28px 20px;margin:0 0 20px}

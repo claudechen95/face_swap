@@ -3,7 +3,8 @@
 // swap-library bucket and register each in library_photos. Skips files
 // whose storage_path already exists (safe to re-run after a partial run).
 //
-// Usage: node scripts/upload-library-photos.js <source_dir>
+// Usage: node scripts/upload-library-photos.js <source_dir> [female|male]
+// Filenames become public URLs, so name the source files neutrally.
 
 const fs = require('fs');
 const path = require('path');
@@ -41,9 +42,9 @@ async function detectMime(filePath) {
 }
 
 async function main() {
-  const srcDir = process.argv[2];
-  if (!srcDir) {
-    console.error('Usage: node scripts/upload-library-photos.js <source_dir>');
+  const [srcDir, gender = null] = process.argv.slice(2);
+  if (!srcDir || ![null, 'female', 'male'].includes(gender)) {
+    console.error('Usage: node scripts/upload-library-photos.js <source_dir> [female|male]');
     process.exit(1);
   }
 
@@ -91,7 +92,7 @@ async function main() {
       continue;
     }
 
-    const { error: insertError } = await supabase.from('library_photos').insert({ storage_path: storagePath });
+    const { error: insertError } = await supabase.from('library_photos').insert({ storage_path: storagePath, gender });
     if (insertError) {
       console.error(`FAILED db insert ${name}: ${insertError.message}`);
       failed++;

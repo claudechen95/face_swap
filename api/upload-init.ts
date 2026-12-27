@@ -34,7 +34,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
 
   const { data: photoRows, error: photosError } = await supabase
     .from('uploaded_photos')
-    .select('storage_path, bucket, mask_storage_path, mask_reviewed_at')
+    .select('storage_path, bucket, mask_storage_path, mask_reviewed_at, detected_gender')
     .eq(identity.column, identity.id)
     .eq('kind', kindConfig.kind)
     .order('created_at', { ascending: true });
@@ -72,6 +72,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
     library: row.bucket === SWAP_LIBRARY_BUCKET,
     maskUrl: row.mask_storage_path ? urlByPath[row.mask_storage_path] || null : null,
     maskReviewed: Boolean(row.mask_reviewed_at),
+    detectedGender: row.detected_gender,
   }));
 
   const count = photos.length;

@@ -3,6 +3,7 @@ import { resolveIdentity, resolveKind, hasReviewedFaceMask } from './_lib/identi
 import { triggerPipeline } from './_lib/triggerPipeline.js';
 import { checkImageSafety } from './_lib/contentModeration.js';
 import { checkSinglePersonPhoto } from './_lib/facePhotoJudge.js';
+import { detectGender, type Gender } from './_lib/genderJudge.js';
 import { createSwapJobForTarget } from './_lib/swapJob.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
 import { sendError } from './_lib/http.js';
@@ -95,7 +96,13 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
     console.error('checkImageSafety failed', err);
   }
 
+  let detectedGender: Gender | null = null;
   if (kindConfig.kind === 'face') {
+    // Started alongside the people check so it adds little to the wait.
+    const genderCheck = detectGender(signedUrlData.signedUrl).catch((err) => {
+      console.error('detectGender failed', err);
+      return null;
+    });
     try {
       const multiplePeople = await checkSinglePersonPhoto(signedUrlData.signedUrl);
       if (multiplePeople) {
@@ -108,6 +115,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
       // "Done") is the backstop if a bad photo slips through here.
       console.error('checkSinglePersonPhoto failed', err);
     }
+    detectedGender = await genderCheck;
   }
 
   const { count, error: countError } = await supabase
@@ -126,7 +134,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
 
   const { data: insertedRow, error: insertError } = await supabase
     .from('uploaded_photos')
-    .insert({ [identity.column]: identity.id, storage_path: path.trim(), kind: kindConfig.kind })
+    .insert({ [identity.column]: identity.id, storage_path: path.trim(), kind: kindConfig.kind, detected_gender: detectedGender })
     .select('id')
     .single();
 
@@ -164,5 +172,5 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
     }
   }
 
-  return res.status(200).json({ ok: true, maskUrl, targetPhotoId: insertedRow.id, job });
+  return res.status(200).json({ ok: true, maskUrl, targetPhotoId: insertedRow.id, job, detectedGender });
 };

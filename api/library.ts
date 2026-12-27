@@ -10,7 +10,7 @@ import { SWAP_LIBRARY_BUCKET } from './_lib/constants.js';
 async function handleList(req: VercelRequest, res: VercelResponse, supabase: SupabaseClient) {
   const { data: rows, error } = await supabase
     .from('library_photos')
-    .select('id, storage_path')
+    .select('id, storage_path, gender')
     .eq('is_visible', true)
     .order('id', { ascending: true });
 
@@ -22,6 +22,7 @@ async function handleList(req: VercelRequest, res: VercelResponse, supabase: Sup
   const photos = rows.map((row) => ({
     id: row.id,
     storagePath: row.storage_path,
+    gender: row.gender,
     url: supabase.storage.from(SWAP_LIBRARY_BUCKET).getPublicUrl(row.storage_path).data.publicUrl,
   }));
 

@@ -228,6 +228,8 @@ let facePhotoPath: string | null = null;
 let currentFaceRow: FileRow | null = null;
 let faceMaskUrl: string | null = null;
 let faceMaskReviewed = false;
+// Detected from the selfie on upload; decides which library photos are offered.
+let faceGender: string | null = null;
 
 function updateFaceMaskLinkState() {
   faceMaskOpenBtn.hidden = !facePhotoUrl;
@@ -310,6 +312,8 @@ function onFaceRemoved(path: string) {
   currentFaceRow = null;
   faceMaskUrl = null;
   faceMaskReviewed = false;
+  faceGender = null;
+  renderLibraryPhotos();
   updateFaceDropzoneState();
   updateFaceSub();
   updateFaceMaskLinkState();
@@ -370,6 +374,7 @@ async function handleFaceFiles(fileListInput: FileList) {
         currentFaceRow = row;
         faceMaskUrl = (confirmBody && (confirmBody.maskUrl as string | null)) || null;
         faceMaskReviewed = false; // a brand new (or replacement) photo always needs its own review
+        faceGender = (confirmBody && (confirmBody.detectedGender as string | null)) || null;
         justUploaded = true;
       },
       onRemoved: onFaceRemoved,
@@ -386,6 +391,7 @@ async function handleFaceFiles(fileListInput: FileList) {
     updateFaceMaskLinkState();
     renderFacePhotoCard();
     updateTargetLockState();
+    renderLibraryPhotos();
     openFaceMaskModal();
   }
 
@@ -435,6 +441,8 @@ const targetFileList = targetSection.querySelector<HTMLElement>('.file-list')!;
 const targetSubEl = targetSection.querySelector<HTMLElement>('[data-sub]')!;
 const targetHelpers = createFileList(targetFileList);
 const libraryGrid = targetSection.querySelector<HTMLElement>('[data-library-grid]')!;
+const librarySection = targetSection.querySelector<HTMLElement>('.library-section')!;
+const libraryDivider = targetSection.querySelector<HTMLElement>('.library-divider')!;
 const libraryErrorEl = targetSection.querySelector<HTMLElement>('.library-error')!;
 const targetLockedEl = targetSection.querySelector<HTMLElement>('[data-target-locked]')!;
 const targetLockedMsgEl = targetSection.querySelector<HTMLElement>('[data-target-locked-msg]')!;
@@ -445,6 +453,7 @@ interface LibraryPhoto {
   id: number;
   storagePath: string;
   url: string;
+  gender: string | null;
 }
 
 let libraryPhotos: LibraryPhoto[] = [];
@@ -531,8 +540,14 @@ function buildLibraryCard(photo: LibraryPhoto) {
   btn.addEventListener('click', () => toggleLibrarySelection(photo, btn));
 }
 
+// Shows the photos matching the selfie. An unknown gender on either side shows
+// the photo, and an already-picked one stays visible so it can be un-picked.
 function renderLibraryPhotos() {
-  libraryPhotos.forEach(buildLibraryCard);
+  libraryGrid.replaceChildren();
+  const shown = libraryPhotos.filter((photo) => !faceGender || !photo.gender || photo.gender === faceGender || selectedLibraryPaths.has(photo.storagePath));
+  shown.forEach(buildLibraryCard);
+  // No matches: drop the heading and the "or upload your own" divider too.
+  librarySection.hidden = libraryDivider.hidden = shown.length === 0;
 }
 
 function applyLibrarySelectionState(photo: LibraryPhoto, cardEl: HTMLButtonElement, selected: boolean) {
@@ -1842,7 +1857,7 @@ async function init() {
     faceUploaded = faceData.uploaded;
     faceMin = faceData.min;
     faceNotified = faceUploaded >= faceMin;
-    (faceData.photos || []).forEach((photo: { url: string; path: string; maskUrl: string | null; maskReviewed: boolean }, i: number) => {
+    (faceData.photos || []).forEach((photo: { url: string; path: string; maskUrl: string | null; maskReviewed: boolean; detectedGender: string | null }, i: number) => {
       const row = faceHelpers.addFileRow(`Photo ${i + 1}`, photo.url);
       faceHelpers.markRowDone(row);
       row.removeBtn.disabled = false;
@@ -1853,6 +1868,7 @@ async function init() {
       currentFaceRow = row;
       faceMaskUrl = photo.maskUrl;
       faceMaskReviewed = photo.maskReviewed;
+      faceGender = photo.detectedGender;
     });
     updateFaceSub();
     updateFaceDropzoneState();

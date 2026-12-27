@@ -169,6 +169,21 @@ async function handleToggleLibraryVisibility(req: VercelRequest, res: VercelResp
   return res.status(200).json({ ok: true });
 }
 
+async function handleSetLibraryGender(req: VercelRequest, res: VercelResponse) {
+  const { id, gender } = req.body || {};
+  if (!id || ![null, 'female', 'male'].includes(gender)) return sendError(res, 400, 'Missing id or invalid gender');
+
+  const supabase = getSupabaseClient(res);
+  if (!supabase) return;
+
+  const { error } = await supabase.from('library_photos').update({ gender }).eq('id', id);
+  if (error) {
+    console.error('set-library-gender update failed', error);
+    return sendError(res, 502, 'Could not update photo');
+  }
+  return res.status(200).json({ ok: true });
+}
+
 // Returns the creator's one-time signup link (same link on every repeat request
 // for the same handle) -- minted from the admin promo page.
 async function handleMintPromoLink(req: VercelRequest, res: VercelResponse) {
@@ -218,5 +233,6 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
   if (action === 'view-as') return handleViewAs(req, res);
   if (action === 'mint-promo-link') return handleMintPromoLink(req, res);
   if (action === 'toggle-library-visibility') return handleToggleLibraryVisibility(req, res);
+  if (action === 'set-library-gender') return handleSetLibraryGender(req, res);
   return sendError(res, 400, 'Unknown action');
 };

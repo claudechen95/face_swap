@@ -206,7 +206,7 @@ const PIPELINE_HTML = `<!doctype html>
 // Vercel's function cap, same reasoning as the pipeline page above.
 // Toggling a photo posts to admin-action.ts's toggle-library-visibility action.
 async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) {
-  const { data: rows, error } = await supabase.from('library_photos').select('id, storage_path, is_visible').order('id', { ascending: true });
+  const { data: rows, error } = await supabase.from('library_photos').select('id, storage_path, is_visible, gender').order('id', { ascending: true });
   if (error) {
     console.error('admin library_photos query failed', error);
     return res.status(500).send('Could not load library photos');
@@ -221,6 +221,11 @@ async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) 
         <input type="checkbox" class="vis-toggle" data-id="${row.id}" ${row.is_visible ? 'checked' : ''}>
         <img src="${escapeHtml(url)}" loading="lazy" alt="">
         <span class="tile-state">${row.is_visible ? 'Visible' : 'Hidden'}</span>
+        <select class="gender-select" data-id="${row.id}" aria-label="Who sees this photo">
+          <option value="">Everyone</option>
+          <option value="female"${row.gender === 'female' ? ' selected' : ''}>Women</option>
+          <option value="male"${row.gender === 'male' ? ' selected' : ''}>Men</option>
+        </select>
       </label>`;
     })
     .join('');
@@ -247,6 +252,7 @@ async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) 
       .tile.is-visible { border-color: #2f8f5b; }
       .tile img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; opacity: .55; }
       .tile.is-visible img { opacity: 1; }
+      .tile select { position: absolute; top: 6px; right: 6px; font-size: 11px; }
       .tile input { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; z-index: 1; }
       .tile-state { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 3px; background: rgba(16,22,42,.65); color: #fff; }
       .tile.is-visible .tile-state { background: rgba(47,143,91,.85); }
@@ -260,6 +266,25 @@ async function handleLibraryPage(res: VercelResponse, supabase: SupabaseClient) 
     <script>
       const visibleCountEl = document.getElementById('visibleCount');
       let visibleCount = ${visibleCount};
+      document.querySelectorAll('.gender-select').forEach((select) => {
+        let saved = select.value;
+        select.addEventListener('change', async () => {
+          select.disabled = true;
+          try {
+            const res = await fetch('/api/admin-action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'set-library-gender', id: select.dataset.id, gender: select.value || null }),
+            });
+            if (!res.ok) throw new Error('update failed');
+            saved = select.value;
+          } catch (err) {
+            select.value = saved;
+            alert('Could not update this photo. Please try again.');
+          }
+          select.disabled = false;
+        });
+      });
       document.querySelectorAll('.vis-toggle').forEach((input) => {
         input.addEventListener('change', async () => {
           const tile = input.closest('.tile');
