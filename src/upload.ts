@@ -1192,6 +1192,11 @@ async function requestRegenerate(targetPhotoId: number | undefined): Promise<Mas
   return (data.job as MaskReviewJob | undefined) || null;
 }
 
+// Edit-request boxes the customer has open, keyed by target photo id, with the
+// text typed so far. The grid is rebuilt on every poll, so without this an
+// open box would close and lose its text while another photo is processing.
+const openEditDrafts = new Map<number | undefined, string>();
+
 function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
   // mask_review jobs that still have a job row (a closed review modal after a
   // Try again/Regenerate, a tab closed mid-review, an upload whose modal never
@@ -1315,12 +1320,22 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
 
       const editForm = document.createElement('form');
       editForm.className = 'result-edit-form';
-      editForm.hidden = true;
+      editForm.hidden = !openEditDrafts.has(job.targetPhotoId);
 
       const editTextarea = document.createElement('textarea');
       editTextarea.placeholder = 'What should we change about this one?';
       editTextarea.maxLength = 1000;
-      editTextarea.value = job.comment || '';
+      editTextarea.value = openEditDrafts.get(job.targetPhotoId) ?? job.comment ?? '';
+      editTextarea.addEventListener('input', () => openEditDrafts.set(job.targetPhotoId, editTextarea.value));
+
+      const sentRequest = document.createElement('div');
+      sentRequest.className = 'result-request';
+      sentRequest.hidden = !job.comment;
+      const sentLabel = document.createElement('strong');
+      sentLabel.textContent = 'Your change request';
+      const sentText = document.createElement('p');
+      sentText.textContent = job.comment || '';
+      sentRequest.append(sentLabel, sentText);
 
       const editSubmitBtn = document.createElement('button');
       editSubmitBtn.type = 'submit';
@@ -1331,7 +1346,12 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
 
       editBtn.addEventListener('click', () => {
         editForm.hidden = !editForm.hidden;
-        if (!editForm.hidden) editTextarea.focus();
+        if (editForm.hidden) {
+          openEditDrafts.delete(job.targetPhotoId);
+          return;
+        }
+        openEditDrafts.set(job.targetPhotoId, editTextarea.value);
+        editTextarea.focus();
       });
 
       editForm.addEventListener('submit', async (e) => {
@@ -1344,8 +1364,15 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
         editSubmitBtn.disabled = false;
         editSubmitBtn.textContent = ok ? 'Update request' : 'Send request';
         if (ok) {
-          editBtn.classList.add('is-active');
-          editForm.hidden = true;
+          openEditDrafts.delete(job.targetPhotoId);
+          job.comment = comment;
+          // Re-render rather than patching these nodes: a poll may have
+          // replaced them while the request was in flight.
+          if (lastResultsData) {
+            const current = lastResultsData.jobs.find((j) => j.targetPhotoId === job.targetPhotoId);
+            if (current) current.comment = comment;
+            renderJobs(lastResultsData.jobs, lastResultsData.regenerateCap);
+          }
         }
       });
 
@@ -1386,6 +1413,7 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
         regenBtn.textContent = 'Regenerating…';
         try {
           const newJob = await requestRegenerate(job.targetPhotoId);
+          openEditDrafts.delete(job.targetPhotoId);
           await fetchAndRenderResults();
           // Same mandatory mask-review step a brand-new target goes through
           // (see openTargetMaskModal) -- no onCancel here, unlike a fresh
@@ -1403,7 +1431,7 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
       });
 
       feedback.append(likeBtn, dislikeBtn, editBtn, regenBtn);
-      status.append(feedback, editForm);
+      status.append(feedback, sentRequest, editForm);
     }
 
     if (job.status === 'mask_review') {
@@ -1590,6 +1618,10 @@ async function pollForUpdates(attempt = 0) {
       // 10-attempt retry loop (observed up to ~2.5 min), then give up
       // quietly and let the user refresh manually.
       await new Promise((resolve) => setTimeout(resolve, 8000));
+      // Rebuilding the grid under someone who is typing a change request would
+      // move their cursor and drop the phone keyboard, so wait until they leave
+      // the box.
+      if (document.activeElement?.closest('.result-edit-form textarea')) continue;
       const data = await fetchAndRenderResults();
       if (!data) return;
       if (!hasInFlightWork(data)) return;

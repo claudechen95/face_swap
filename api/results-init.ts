@@ -105,7 +105,12 @@ async function handleFeedback(req: VercelRequest, res: VercelResponse, supabase:
 
   const payload: Record<string, unknown> = { target_photo_id: targetPhotoId, [identity.column]: identity.id };
   if (hasLiked) payload.liked = liked;
-  if (hasComment) payload.comment = trimmedComment;
+  if (hasComment) {
+    payload.comment = trimmedComment;
+    // The admin page dates and sorts requests by this, and the row may have
+    // been created earlier by a thumbs up/down.
+    payload.created_at = new Date().toISOString();
+  }
 
   const { error: upsertError } = await supabase.from('swap_feedback').upsert(payload, { onConflict: 'target_photo_id' });
 

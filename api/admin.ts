@@ -4,6 +4,7 @@ import { requireAdminAuth } from './_lib/adminAuth.js';
 import { resolveKind } from './_lib/identity.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
 import { SWAP_LIBRARY_BUCKET } from './_lib/constants.js';
+import { EDIT_REQUESTS_CSS, renderEditRequests } from './_lib/editRequests.js';
 
 const FACE_MAX = resolveKind({ kind: 'face' })!.max;
 const TARGET_MAX = resolveKind({ kind: 'target' })!.max;
@@ -588,6 +589,13 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
       </tr>`;
   });
 
+  const editRequests = await renderEditRequests(
+    supabase,
+    (r) => (r.user_id ? profiles.find((p) => p.id === r.user_id) : submissions.find((s) => s.id === r.submission_id))?.name || 'Unknown customer',
+    escapeHtml,
+    formatDate
+  );
+
   const totalCount = submissions.length + profiles.length;
   const rows = accountRows.concat(legacyRows).join('');
 
@@ -628,6 +636,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
       .delete-btn:hover { background: #c0392b; color: #fff; border-color: #c0392b; }
       .delete-btn:disabled { opacity: .5; cursor: default; }
       .empty { padding: 40px; text-align: center; color: #747b8d; }
+      ${EDIT_REQUESTS_CSS}
 
       .modal-overlay { position: fixed; inset: 0; background: rgba(16,22,42,.6); display: flex; align-items: center; justify-content: center; padding: 24px; z-index: 50; }
       .modal-overlay[hidden] { display: none; }
@@ -660,6 +669,7 @@ module.exports = async function handler(req: VercelRequest, res: VercelResponse)
   </head>
   <body>
     <nav style="margin-bottom:20px;"><a href="/api/admin" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Leads</a><a href="/api/admin?page=pipeline" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Pipeline</a><a href="/api/admin?page=library" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Library</a><a href="/api/admin?page=promo" style="color:var(--blue);font-size:13px;margin-right:16px;text-decoration:none;">Promo links</a></nav>
+    ${editRequests}
     <h1>Leads</h1>
     <p class="sub">${totalCount} total — ${profiles.length} signed-in account${profiles.length === 1 ? '' : 's'}, ${submissions.length} legacy link${submissions.length === 1 ? '' : 's'}.</p>
     ${
