@@ -335,7 +335,7 @@ async function handlePromoPage(res: VercelResponse, supabase: SupabaseClient) {
   const tableRows = rows
     .map((row) => {
       const link = `https://faceswap.fit/?promo=${row.code}`;
-      return `<tr><td>@${escapeHtml(row.handle)}</td><td><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></td><td>${row.claimed_by ? 'Redeemed ' + escapeHtml(new Date(row.claimed_at).toLocaleDateString('en-US')) : 'Unused'}</td></tr>`;
+      return `<tr><td>@${escapeHtml(row.handle)}</td><td><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></td><td>${row.claimed_at ? 'Redeemed ' + escapeHtml(new Date(row.claimed_at).toLocaleDateString('en-US')) : 'Unused'}</td></tr>`;
     })
     .join('');
 

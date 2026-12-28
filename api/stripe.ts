@@ -1,14 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Stripe from 'stripe';
+import type { SupabaseClient } from '@supabase/supabase-js' with { 'resolution-mode': 'import' };
 import { resolveIdentity } from './_lib/identity.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
 import { sendError } from './_lib/http.js';
-import { CREATOR_PROMO_COUPON_ID, claimPromoCode } from './_lib/promoLinks.js';
+import { readVisitorId, reportTrybeOrder } from './_lib/trybe.js';
 
 const PRICE_CENTS = 5000; // $50 -- unlocks downloads + raises the target-photo cap
 const REFERRAL_COUPON_ID = 'referral-15off'; // $15 off, auto-applied when checking out with a referred_by_code
-const FREE_PROMO_CODE = 'CLAUDEFRIENDS100'; // matches promo.js's uppercased storage format
-const FREE_PROMO_COUPON_ID = 'claude-friends-100'; // 100% off, capped at 50 redemptions in Stripe
 
 async function buffer(readable: VercelRequest): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -85,12 +84,59 @@ async function handleWebhook(req: VercelRequest, res: VercelResponse, rawBody: B
           if (rewardError) console.error(`Failed to grant referral reward to ${referrer.id}`, rewardError);
         }
       }
+
+      await recordCreatorRedemption(stripe, supabase, session.id, ownerColumn === 'user_id' ? ownerId : null);
     } else {
       console.error('checkout.session.completed missing/invalid metadata', session.metadata);
+    }
+
+    // Free (fully discounted) checkouts are not sales, and Trybe rejects them.
+    const trybeVid = session.metadata?.trybeVid;
+    if (trybeVid && session.payment_status === 'paid' && session.amount_total) {
+      const reported = await reportTrybeOrder({
+        orderId: session.id,
+        vid: trybeVid,
+        amountCents: session.amount_total,
+        currency: session.currency || 'usd',
+        createdAt: session.created,
+      });
+      // A non-2xx makes Stripe deliver the event again; the database writes
+      // above only apply once.
+      if (!reported) return res.status(500).json({ error: 'Order reporting failed, please retry' });
     }
   }
 
   return res.status(200).json({ received: true });
+}
+
+// The Stripe promotion code behind a code that arrived by link, or null if it
+// is unknown or used up.
+async function findPromotionCode(stripe: Stripe, value: unknown): Promise<string | null> {
+  const code = typeof value === 'string' ? value.trim().slice(0, 64) : '';
+  if (!code) return null;
+  const { data } = await stripe.promotionCodes.list({ code, active: true, limit: 1 });
+  return data[0]?.id ?? null;
+}
+
+// Marks a creator link as redeemed on the admin promo page. Stripe enforces the
+// single use itself, so a failure here costs only that label.
+async function recordCreatorRedemption(stripe: Stripe, supabase: SupabaseClient, sessionId: string, profileId: string | null) {
+  try {
+    const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['total_details.breakdown'] });
+    for (const { discount } of session.total_details?.breakdown?.discounts ?? []) {
+      const id = typeof discount.promotion_code === 'string' ? discount.promotion_code : discount.promotion_code?.id;
+      if (!id) continue;
+      const { code } = await stripe.promotionCodes.retrieve(id);
+      const { error } = await supabase
+        .from('promo_links')
+        .update({ claimed_by: profileId, claimed_at: new Date().toISOString() })
+        .eq('code', code.toUpperCase())
+        .is('claimed_at', null);
+      if (error) console.error('promo_links redemption update failed', error);
+    }
+  } catch (err) {
+    console.error('Could not record promo redemption', sessionId, err);
+  }
 }
 
 async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
@@ -123,34 +169,6 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
     return sendError(res, 400, 'Already paid');
   }
 
-  // A referral discount auto-applies (no code to type) whenever this account
-  // was signed up via a friend's link -- takes priority over the general
-  // allow_promotion_codes field since Stripe rejects sessions with both set.
-  let hasReferralDiscount = false;
-  const ownerWithReferral = owner as { referred_by_code?: string };
-  if (table === 'profiles' && ownerWithReferral.referred_by_code) {
-    const { data: referrer, error: referrerError } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('referral_code', ownerWithReferral.referred_by_code)
-      .neq('id', identity.id)
-      .maybeSingle();
-    if (referrerError) console.error('Referrer lookup failed', referrerError);
-    hasReferralDiscount = Boolean(referrer);
-  }
-
-  // Auto-applies whenever the account signed up through a free-promo link
-  // (e.g. ?promo=CLAUDEFRIENDS100) -- also no code to type, same
-  // can't-combine-with-allow_promotion_codes constraint as the referral case.
-  const signupPromoCode = table === 'profiles' ? (owner as { signup_promo_code?: string }).signup_promo_code : undefined;
-  const hasLegacyPromoDiscount = signupPromoCode === FREE_PROMO_CODE;
-  // Per-creator codes (minted via the promo-link route) are one-time use: the
-  // code came from the client, so claiming it is re-checked here server-side.
-  const hasCreatorPromoDiscount =
-    !hasLegacyPromoDiscount && Boolean(signupPromoCode) && (await claimPromoCode(supabase, signupPromoCode as string, String(identity.id)));
-  const hasFreePromoDiscount = hasLegacyPromoDiscount || hasCreatorPromoDiscount;
-  const freePromoCouponId = hasCreatorPromoDiscount ? CREATOR_PROMO_COUPON_ID : FREE_PROMO_COUPON_ID;
-
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || 'https';
   const origin = `${proto}://${host}`;
@@ -160,6 +178,10 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
   returnParams.set('checkout', 'success');
 
   const stripe = new Stripe(STRIPE_SECRET_KEY);
+
+  // The buyer's Trybe visitor ID travels on the Checkout session to the webhook.
+  // Not for admin "view as", whose cookie belongs to the admin.
+  const trybeVid = req.body?.viewAs ? undefined : readVisitorId(req.headers.cookie);
 
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
     mode: 'payment',
@@ -179,28 +201,38 @@ async function handleCreateCheckout(req: VercelRequest, res: VercelResponse) {
     ],
     customer_email: (owner as { email?: string }).email || undefined,
     client_reference_id: String(identity.id),
-    metadata: { ownerColumn: identity.column, ownerId: String(identity.id) },
+    metadata: { ownerColumn: identity.column, ownerId: String(identity.id), ...(trybeVid && { trybeVid }) },
     // Embedded Checkout auto-navigates the page here once payment succeeds --
     // there's no separate cancel_url since the user just closes the modal instead.
     return_url: `${origin}/results?${returnParams.toString()}`,
   };
 
-  const discountParams: Partial<Stripe.Checkout.SessionCreateParams> = hasReferralDiscount
-    ? { discounts: [{ coupon: REFERRAL_COUPON_ID }] }
-    : hasFreePromoDiscount
-      ? { discounts: [{ coupon: freePromoCouponId }] }
-      : { allow_promotion_codes: true };
+  const { referred_by_code: referredBy, signup_promo_code: signupCode } = owner as { referred_by_code?: string; signup_promo_code?: string };
 
   try {
+    // A friend's referral, else a code that arrived by link, is applied for the
+    // buyer. Otherwise Checkout shows its own promo code box -- Stripe won't
+    // accept both on one session.
+    let discount: Stripe.Checkout.SessionCreateParams.Discount | null = null;
+    if (table === 'profiles' && referredBy) {
+      const { data: referrer, error: referrerError } = await supabase.from('profiles').select('id').eq('referral_code', referredBy).neq('id', identity.id).maybeSingle();
+      if (referrerError) console.error('Referrer lookup failed', referrerError);
+      if (referrer) discount = { coupon: REFERRAL_COUPON_ID };
+    }
+    for (const code of [signupCode, req.body?.linkCode]) {
+      if (discount) break;
+      const id = await findPromotionCode(stripe, code);
+      if (id) discount = { promotion_code: id };
+    }
+
     let session: Stripe.Checkout.Session;
     try {
-      session = await stripe.checkout.sessions.create({ ...sessionParams, ...discountParams });
+      session = await stripe.checkout.sessions.create({ ...sessionParams, ...(discount ? { discounts: [discount] } : { allow_promotion_codes: true }) });
     } catch (err) {
-      // The free-promo coupon has a redemption cap, so it can run out --
-      // fall back to a normal priced checkout instead of hard-failing once
-      // the cap is hit, rather than stranding whoever redeems past it.
-      if (!hasFreePromoDiscount) throw err;
-      console.error('Free-promo checkout session creation failed, retrying without discount', err);
+      // e.g. a coupon that has hit its redemption cap -- charge full price
+      // rather than strand the buyer.
+      if (!discount) throw err;
+      console.error('Discounted checkout session creation failed, retrying without discount', err);
       session = await stripe.checkout.sessions.create({ ...sessionParams, allow_promotion_codes: true });
     }
 

@@ -1,10 +1,11 @@
 import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type Stripe from 'stripe';
 
 // Unambiguous alphabet (no 0/O/1/I) -- codes get read aloud and retyped.
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-export const CREATOR_PROMO_COUPON_ID = 'creator-link-100'; // 100% off, uncapped -- the promo_links table enforces one-time use
+const CREATOR_PROMO_COUPON_ID = 'creator-link-100'; // 100% off, uncapped -- each promotion code is single-use
 
 // Accepts "@name", "name", or a full instagram.com profile URL and returns the
 // bare lowercase handle, or null if it isn't a valid Instagram handle.
@@ -25,7 +26,35 @@ function generateCode(): string {
 }
 
 // Get-or-create: one code per handle, so repeat requests return the same link.
+// Each code also exists in Stripe as a single-use promotion code, so it can be
+// typed into Checkout.
 export async function getOrCreatePromoLink(
+  supabase: SupabaseClient,
+  stripe: Stripe,
+  handle: string,
+): Promise<{ code: string; alreadyIssued: boolean } | null> {
+  const link = await getOrCreateRow(supabase, handle);
+  if (!link) return null;
+  try {
+    // Also repairs a link whose Stripe code failed to create the first time.
+    // Listing includes used-up codes, so a redeemed one is never re-issued.
+    const existing = await stripe.promotionCodes.list({ code: link.code, limit: 1 });
+    if (!existing.data.length) {
+      await stripe.promotionCodes.create({
+        promotion: { type: 'coupon', coupon: CREATOR_PROMO_COUPON_ID },
+        code: link.code,
+        max_redemptions: 1,
+        metadata: { instagram: handle },
+      });
+    }
+  } catch (err) {
+    console.error('Stripe promotion code create failed', err);
+    return null;
+  }
+  return link;
+}
+
+async function getOrCreateRow(
   supabase: SupabaseClient,
   handle: string,
 ): Promise<{ code: string; alreadyIssued: boolean } | null> {
@@ -51,22 +80,4 @@ export async function getOrCreatePromoLink(
   const raced = await supabase.from('promo_links').select('code').eq('handle', handle).maybeSingle();
   if (raced.error || !raced.data) return null;
   return { code: raced.data.code, alreadyIssued: true };
-}
-
-// One conditional update: claims the code for this account if it is unclaimed,
-// or confirms it if this same account already claimed it (so reopening the
-// checkout modal keeps the discount). Anyone else gets false.
-export async function claimPromoCode(supabase: SupabaseClient, code: string, profileId: string): Promise<boolean> {
-  const { data, error } = await supabase
-    .from('promo_links')
-    .update({ claimed_by: profileId, claimed_at: new Date().toISOString() })
-    .eq('code', code)
-    .or(`claimed_by.is.null,claimed_by.eq.${profileId}`)
-    .select('code')
-    .maybeSingle();
-  if (error) {
-    console.error('promo_links claim failed', error);
-    return false;
-  }
-  return Boolean(data);
 }

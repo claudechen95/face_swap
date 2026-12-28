@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import JSZip from 'jszip';
+import Stripe from 'stripe';
 import { requireAdminAuth } from './_lib/adminAuth.js';
 import * as viewAsToken from './_lib/viewAsToken.js';
 import { getSupabaseClient } from './_lib/supabaseClient.js';
@@ -192,7 +193,9 @@ async function handleMintPromoLink(req: VercelRequest, res: VercelResponse) {
 
   const supabase = getSupabaseClient(res);
   if (!supabase) return;
-  const result = await getOrCreatePromoLink(supabase, handle);
+  const { STRIPE_SECRET_KEY } = process.env;
+  if (!STRIPE_SECRET_KEY) return sendError(res, 500, 'Server misconfigured');
+  const result = await getOrCreatePromoLink(supabase, new Stripe(STRIPE_SECRET_KEY), handle);
   if (!result) return sendError(res, 500, 'Could not create promo link');
 
   return res.status(200).json({

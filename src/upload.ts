@@ -1976,7 +1976,8 @@ async function openCheckout() {
   try {
     const [Stripe, response] = await Promise.all([
       loadStripeJs(),
-      fetch('/api/stripe', { method: 'POST', headers: apiHeaders(), body: JSON.stringify(apiBody(null, {})) }),
+      // An admin viewing as a customer must not spend their own link code on them.
+      fetch('/api/stripe', { method: 'POST', headers: apiHeaders(), body: JSON.stringify(apiBody(null, { linkCode: urlViewAs ? undefined : getPromoCode() })) }),
     ]);
     const body = await response.json().catch(() => ({}));
     if (token !== checkoutOpenToken) return;
