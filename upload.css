@@ -88,8 +88,8 @@
 .feedback-btn:hover:not(:disabled){border-color:var(--ink)}
 .feedback-btn:disabled{opacity:.5;cursor:default}
 .feedback-btn.is-active{border-color:var(--ink);background:var(--paper)}
-.result-feedback .button-link{font-size:11px;margin-left:2px}
-.result-feedback .button-link:disabled{opacity:.5;cursor:default;border-color:#c3c8d4;color:#9aa0b0}
+.result-card-regen-limit{margin:0;font-size:11px;color:#9aa0b0}
+.result-card-regen-limit[hidden]{display:none}
 .result-request{margin-top:6px;padding:6px 8px;border-left:2px solid var(--blue);background:var(--paper);font-size:12px;color:var(--ink)}
 .result-request[hidden]{display:none}
 .result-request strong{font-size:11px;color:#565d70}

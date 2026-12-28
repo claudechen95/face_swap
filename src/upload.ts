@@ -1378,18 +1378,23 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
 
       const regenBtn = document.createElement('button');
       regenBtn.type = 'button';
-      regenBtn.className = 'button-link';
-      regenBtn.textContent = 'Regenerate';
-      regenBtn.hidden = job.liked !== false;
-      if ((job.regenerateCount ?? 0) >= regenerateCap) {
-        regenBtn.disabled = true;
-        regenBtn.textContent = 'Regenerate limit reached — email us';
-      }
+      regenBtn.className = 'feedback-btn';
+      regenBtn.setAttribute('aria-label', 'Regenerate this swap');
+      regenBtn.title = 'Regenerate';
+      regenBtn.textContent = '🔄';
+      const regenCapped = (job.regenerateCount ?? 0) >= regenerateCap;
+      regenBtn.disabled = regenCapped;
+
+      // A tooltip never shows on a phone, so the reason the button is off has
+      // to be on the card.
+      const regenLimit = document.createElement('p');
+      regenLimit.className = 'result-card-regen-limit';
+      regenLimit.hidden = !regenCapped;
+      regenLimit.textContent = 'Regenerate limit reached - email us';
 
       const setLiked = (liked: boolean) => {
         likeBtn.classList.toggle('is-active', liked === true);
         dislikeBtn.classList.toggle('is-active', liked === false);
-        if ((job.regenerateCount ?? 0) < regenerateCap) regenBtn.hidden = liked !== false;
       };
 
       likeBtn.addEventListener('click', async () => {
@@ -1409,8 +1414,10 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
       });
 
       regenBtn.addEventListener('click', async () => {
+        const warning = job.comment ? ' Your change request for it will be removed too.' : '';
+        if (!window.confirm(`Regenerate this photo? The current result will be replaced.${warning}`)) return;
         regenBtn.disabled = true;
-        regenBtn.textContent = 'Regenerating…';
+        regenBtn.textContent = '⏳';
         try {
           const newJob = await requestRegenerate(job.targetPhotoId);
           openEditDrafts.delete(job.targetPhotoId);
@@ -1426,12 +1433,12 @@ function renderJobs(allJobs: MaskReviewJob[], regenerateCap: number) {
         } catch (err) {
           console.error('requestRegenerate failed', err);
           regenBtn.disabled = false;
-          regenBtn.textContent = 'Regenerate';
+          regenBtn.textContent = '🔄';
         }
       });
 
       feedback.append(likeBtn, dislikeBtn, editBtn, regenBtn);
-      status.append(feedback, sentRequest, editForm);
+      status.append(feedback, regenLimit, sentRequest, editForm);
     }
 
     if (job.status === 'mask_review') {
