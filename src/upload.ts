@@ -799,6 +799,7 @@ async function loadStoredOrAutoMask(editor: ReturnType<typeof createMaskCanvasEd
 async function openFaceMaskModal() {
   if (!facePhotoUrl) return;
   faceMaskErrorEl.hidden = true;
+  faceMaskSaveBtn.disabled = true; // the canvas is blank until the mask is in
   faceMaskLastFocused = document.activeElement as HTMLElement | null;
   faceMaskModal.hidden = false;
   faceMaskCloseBtn.focus();
@@ -826,6 +827,7 @@ async function openFaceMaskModal() {
     faceMaskErrorEl.textContent = `${reason} You can still paint the mask by hand below.`;
     faceMaskErrorEl.hidden = false;
   }
+  faceMaskSaveBtn.disabled = false;
 }
 
 function closeFaceMaskModal() {
@@ -859,6 +861,11 @@ faceMaskOpenBtn.addEventListener('click', () => openFaceMaskModal());
 
 faceMaskSaveBtn.addEventListener('click', async () => {
   faceMaskErrorEl.hidden = true;
+  if (faceMaskEditor.isEmpty()) {
+    faceMaskErrorEl.textContent = 'Nothing is highlighted yet. Paint over the face first, or tap Auto mask.';
+    faceMaskErrorEl.hidden = false;
+    return;
+  }
   faceMaskSaveBtn.disabled = true;
   faceMaskSaveBtn.textContent = 'Saving…';
 
@@ -939,9 +946,12 @@ let targetMaskOpenToken = 0;
 // necessarily resolved.
 let targetMaskJobReady = false;
 let targetMaskJobFailed = false;
+// Until the photo and its mask are in, the canvas is blank or still holds the
+// previous photo's mask, so approving must wait.
+let targetMaskLoaded = false;
 
 function refreshTargetMaskApproveState() {
-  targetMaskApproveBtn.disabled = !targetMaskJobReady || targetMaskJobFailed;
+  targetMaskApproveBtn.disabled = !targetMaskLoaded || !targetMaskJobReady || targetMaskJobFailed;
 }
 
 targetMaskToolBtns.forEach((btn) =>
@@ -973,6 +983,7 @@ async function openTargetMaskModal(job: MaskReviewJob, onCancel?: () => void) {
   targetMaskOnCancel = onCancel ?? null;
   targetMaskJobReady = Boolean(job.jobId);
   targetMaskJobFailed = false;
+  targetMaskLoaded = false;
   targetMaskErrorEl.hidden = true;
   targetMaskInstructionsEl.value = '';
   targetMaskLoadingEl.hidden = false;
@@ -1010,6 +1021,8 @@ async function openTargetMaskModal(job: MaskReviewJob, onCancel?: () => void) {
   }
   if (token !== targetMaskOpenToken) return;
   targetMaskLoadingEl.hidden = true;
+  targetMaskLoaded = true;
+  refreshTargetMaskApproveState();
 }
 
 // Called once the request that actually creates the swap_jobs row resolves
@@ -1079,6 +1092,11 @@ document.addEventListener('keydown', (e) => {
 targetMaskApproveBtn.addEventListener('click', async () => {
   const job = targetMaskCurrentJob;
   if (!job) return;
+  if (targetMaskEditor.isEmpty()) {
+    targetMaskErrorEl.textContent = 'Nothing is highlighted yet. Paint over the face first, or tap Auto mask.';
+    targetMaskErrorEl.hidden = false;
+    return;
+  }
   const maskDataUrl = targetMaskEditor.exportDataUrl();
   const instructions = targetMaskInstructionsEl.value.trim();
 

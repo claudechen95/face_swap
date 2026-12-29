@@ -30,6 +30,7 @@ export interface MaskCanvasEditor {
   loadMask(maskUrl: string): Promise<void>;
   loadAutoMaskForFace(photoImgEl: HTMLImageElement, faceBox: FaceBoxPx): Promise<void>;
   exportDataUrl(): string;
+  isEmpty(): boolean;
   setEnabled(enabled: boolean): void;
 }
 
@@ -202,6 +203,14 @@ export function createMaskCanvasEditor(
       }
       exportCtx.putImageData(exported, 0, 0);
       return exportCanvas.toDataURL('image/png');
+    },
+    // Matches the server's threshold: alpha above half counts as painted.
+    isEmpty() {
+      const { data } = coverageCtx.getImageData(0, 0, coverage.width, coverage.height);
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 127) return false;
+      }
+      return true;
     },
     setEnabled(enabled) {
       canvas.classList.toggle('is-disabled', !enabled);

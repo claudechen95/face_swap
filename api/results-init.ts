@@ -66,6 +66,15 @@ async function signPreviews(supabase: SupabaseClient, resultPaths: string[]): Pr
   return out;
 }
 
+// Ideogram rejects a mask with nothing painted, and a browser can produce one
+// (e.g. approving before the auto-mask finished), so refuse it up front.
+const EMPTY_MASK_ERROR = 'Nothing is highlighted yet. Paint over the face, then try again.';
+
+async function hasPaintedPixels(mask: Buffer): Promise<boolean> {
+  const { channels } = await sharp(mask).stats();
+  return channels[0]!.max > 127;
+}
+
 // Folded into this file (rather than separate api/feedback.ts and
 // api/regenerate.ts) because Vercel's Hobby plan caps a deployment at 12
 // Serverless Functions and this project was already at that cap -- same
@@ -270,6 +279,7 @@ async function handleSaveFaceMask(req: VercelRequest, res: VercelResponse, supab
   // this is the user's first-ever mask for this photo, painted from scratch.
   const maskPath = facePhoto.mask_storage_path || `${identity.storagePrefix}/face_mask.png`;
   const maskBuffer = Buffer.from(maskDataUrl.slice(MASK_PREFIX.length), 'base64');
+  if (!(await hasPaintedPixels(maskBuffer))) return sendError(res, 400, EMPTY_MASK_ERROR);
 
   const { error: uploadError } = await supabase.storage.from(USER_PHOTOS_BUCKET).upload(maskPath, maskBuffer, { contentType: 'image/png', upsert: true });
   if (uploadError) {
@@ -350,6 +360,7 @@ async function handleApproveSwap(req: VercelRequest, res: VercelResponse, supaba
   }
 
   const maskBuffer = Buffer.from(maskDataUrl.slice(MASK_PREFIX.length), 'base64');
+  if (!(await hasPaintedPixels(maskBuffer))) return sendError(res, 400, EMPTY_MASK_ERROR);
   const { error: maskUploadError } = await supabase.storage.from(USER_PHOTOS_BUCKET).upload(job.mask_storage_path, maskBuffer, { contentType: 'image/png', upsert: true });
   if (maskUploadError) {
     console.error('approve-swap mask upload failed', maskUploadError);
