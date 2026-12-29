@@ -18,6 +18,34 @@ function loadImageEl(imgEl: HTMLImageElement, src: string): Promise<void> {
   });
 }
 
+const TILE_DIVISORS = [2, 3, 4];
+
+function overlapRatio(a: FaceBox, b: FaceBox): number {
+  const w = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+  const h = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+  return w > 0 && h > 0 ? (w * h) / Math.min(faceArea(a), faceArea(b)) : 0;
+}
+
+// Half-overlapping square tiles, so a face on one tile's edge is whole in the
+// next. A face seen by several tiles is reported once.
+async function detectInTiles(img: HTMLImageElement, width: number, height: number, side: number): Promise<FaceBox[]> {
+  const starts = (length: number) => {
+    const count = Math.ceil((length - side) / (side / 2)) + 1;
+    return Array.from({ length: count }, (_, i) => (count === 1 ? 0 : Math.round((i * (length - side)) / (count - 1))));
+  };
+  const found: FaceBox[] = [];
+  for (const top of starts(height)) {
+    for (const left of starts(width)) {
+      const tile = await createImageBitmap(img, left, top, side, side);
+      for (const f of await detectFacesViaWorker(tile)) {
+        const face = { x1: f.x1 + left, y1: f.y1 + top, x2: f.x2 + left, y2: f.y2 + top };
+        if (!found.some((other) => overlapRatio(face, other) > 0.3)) found.push(face);
+      }
+    }
+  }
+  return found;
+}
+
 /** Detects every face in an already-loaded <img>. Pixel coordinates, not normalized. */
 export async function detectFaces(imgEl: HTMLImageElement): Promise<FaceBox[]> {
   // MediaPipe's detector reads the image via WebGL (texImage2D), which throws
@@ -33,7 +61,15 @@ export async function detectFaces(imgEl: HTMLImageElement): Promise<FaceBox[]> {
   await loadImageEl(corsImg, imgEl.src);
   const bitmap = await createImageBitmap(corsImg);
 
-  const faces = await detectFacesViaWorker(bitmap);
+  const { width, height } = bitmap; // read first: the worker takes ownership
+  let faces = await detectFacesViaWorker(bitmap);
+  // The short-range detector shrinks its input to a thumbnail, so in a
+  // full-length or street shot the face is only a few pixels wide and gets
+  // missed. Search zoomed-in tiles, coarsest first, until one level finds it.
+  for (const divisor of TILE_DIVISORS) {
+    if (faces.length) break;
+    faces = await detectInTiles(corsImg, width, height, Math.round(Math.min(width, height) / divisor));
+  }
   if (!faces.length) {
     throw new Error('No face detected in this photo');
   }

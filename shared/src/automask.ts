@@ -26,7 +26,11 @@ interface RawSegmentation {
   binary: Uint8Array;
 }
 
-async function segmentHairFaceBinary(imgEl: HTMLImageElement): Promise<RawSegmentation> {
+// The segmenter works at 256x256, too coarse for a small head in a
+// full-length photo, so it is given only the area around the face.
+const CROP_FACE_HEIGHTS = 5;
+
+async function segmentHairFaceBinary(imgEl: HTMLImageElement, face: FaceBoxPx): Promise<RawSegmentation> {
   // MediaPipe's segmenter reads the image via WebGL (texImage2D), which
   // throws a SecurityError on a cross-origin image unless it was loaded in
   // CORS mode -- the caller's display <img> elements usually aren't (plain
@@ -38,9 +42,22 @@ async function segmentHairFaceBinary(imgEl: HTMLImageElement): Promise<RawSegmen
   const corsImg = new Image();
   corsImg.crossOrigin = 'anonymous';
   await loadImageEl(corsImg, imgEl.src);
-  const bitmap = await createImageBitmap(corsImg);
+  const { naturalWidth: width, naturalHeight: height } = corsImg;
 
-  return segmentHairFaceViaWorker(bitmap);
+  const side = Math.round((face.y2 - face.y1) * CROP_FACE_HEIGHTS);
+  if (side >= Math.min(width, height)) {
+    return segmentHairFaceViaWorker(await createImageBitmap(corsImg));
+  }
+
+  const left = Math.round(Math.max(0, Math.min((face.x1 + face.x2) / 2 - side / 2, width - side)));
+  const top = Math.round(Math.max(0, Math.min((face.y1 + face.y2) / 2 - side / 2, height - side)));
+  const crop = await segmentHairFaceViaWorker(await createImageBitmap(corsImg, left, top, side, side));
+
+  const binary = new Uint8Array(width * height);
+  for (let y = 0; y < crop.height; y++) {
+    binary.set(crop.binary.subarray(y * crop.width, (y + 1) * crop.width), (top + y) * width + left);
+  }
+  return { width, height, binary };
 }
 
 function binaryToCanvas(binary: Uint8Array, width: number, height: number): HTMLCanvasElement {
@@ -205,7 +222,7 @@ export async function computeAutoMaskCanvasForFace(
   faceBox: FaceBoxPx,
   { padRatio = 0.12, featherRatio = 0.04 }: { padRatio?: number; featherRatio?: number } = {}
 ): Promise<HTMLCanvasElement> {
-  const { width, height, binary } = await segmentHairFaceBinary(imgEl);
+  const { width, height, binary } = await segmentHairFaceBinary(imgEl, faceBox);
   const labels = labelConnectedComponents(binary, width, height);
 
   const fx = Math.min(width - 1, Math.max(0, Math.round((faceBox.x1 + faceBox.x2) / 2)));
